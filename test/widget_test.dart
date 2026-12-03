@@ -212,7 +212,7 @@ void main() {
       expect(find.byType(LabAdminDashboard), findsOneWidget);
       expect(find.byType(LoginScreen), findsNothing);
 
-      // App restart with same store and active Firebase session restores dashboard.
+      // App restart with same store and active Supabase session restores dashboard.
       await _bootApp(tester, server, store: store);
       expect(find.byType(LabAdminDashboard), findsOneWidget);
       expect(find.byType(LoginScreen), findsNothing);

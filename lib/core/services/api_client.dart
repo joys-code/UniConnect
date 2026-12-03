@@ -7,8 +7,8 @@ import '../constants/api_config.dart';
 import '../errors/app_exception.dart';
 import 'debug_log.dart';
 
-/// Talks JSON to the EduTrack backend and adds the login's Firebase ID
-/// token to every request.
+/// Talks JSON to the EduTrack backend and adds the login's Supabase Auth
+/// access token to every request.
 ///
 /// Throws [NetworkException] when the server can't be reached, and
 /// [ApiException] (with the server's message) for any error reply.
@@ -26,8 +26,8 @@ class ApiClient {
   final Duration timeout;
   final http.Client _http;
 
-  /// Gives the logged-in user's ID token (Firebase refreshes it when it
-  /// gets old), or null when logged out.
+  /// Gives the logged-in user's access token (Supabase Auth refreshes it when
+  /// it gets old), or null when logged out.
   Future<String?> Function()? tokenProvider;
 
   /// Main admin only: work inside this department instead of their own

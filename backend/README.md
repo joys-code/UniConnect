@@ -1,9 +1,9 @@
 # EduTrack API
 
 Node.js + Express + **Supabase Postgres** (via `pg`). Login is
-**Firebase Authentication** (email/password); the API checks the Firebase
-ID token and keeps role / department / access in its own `users` table
-(linked by `users.firebase_uid`).
+**Supabase Authentication** (email/password & Google); the API checks the
+Supabase access token (JWT) and keeps role / department / access in its own
+`users` table (linked by `users.auth_uid`).
 Every teacher, course, class and exam belongs to a **department**; a user
 only ever sees their own department's data.
 
@@ -16,23 +16,19 @@ only ever sees their own department's data.
 Access is checked on every request (the user row is re-read), so when the
 admin turns an account off or resets its password, the old session stops
 working immediately. Admin-made accounts (teachers, admins) and sign-ups
-are created in Firebase by the backend (service account), so passwords
-set by the admin work in Firebase straight away.
+are created in Supabase Auth by the backend (`SUPABASE_SERVICE_ROLE_KEY`), so passwords
+set by the admin work in Supabase Auth straight away.
 
-Accounts made before the switch to Firebase move over on their first
-login: Firebase says "no such login", the app sends email + password to
-`POST /auth/migrate`, and if it matches the old password a Firebase login
+Accounts made before the switch to Supabase Auth move over on their first
+login: Supabase Auth rejects invalid credentials, the app sends email + password to
+`POST /auth/migrate`, and if it matches the old password a Supabase Auth login
 with the same password is created.
 
-### Firebase setup
+### Supabase Auth setup
 
-1. Firebase console → **Authentication → Sign-in method → Email/Password → Enable**.
-2. Optional but recommended: Authentication → Settings → User actions →
-   turn off **Enable create (sign-up)**, so accounts are only made through
-   EduTrack (the backend uses the admin API, which still works).
-3. Project settings → **Service accounts → Generate new private key**.
-   Put the JSON in `FIREBASE_SERVICE_ACCOUNT` (one line, or base64:
-   `base64 -i key.json | tr -d '\n'`). Never commit the key file.
+1. Supabase Dashboard → **Authentication → Providers → Email → Enable**.
+2. Enable **Google** provider and add your Web Client ID (`GOOGLE_WEB_CLIENT_ID`) if using Google Sign-In.
+3. Copy **Project URL**, **anon public key**, and **service_role secret key** from **Project Settings → API** into `backend/.env` (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`) and client `.env` (`SUPABASE_URL`, `SUPABASE_ANON_KEY`). Never commit secrets.
 
 ## Run
 
@@ -44,15 +40,16 @@ npm test           # API tests
 ```
 
 Data is stored in Supabase: set `DATABASE_URL` in `backend/.env` (see
-below) — the server won't start without it. Set `FIREBASE_SERVICE_ACCOUNT`
-for full Firebase account management. `npm test` needs no Supabase: it
+below) — the server won't start without it. Set `SUPABASE_SERVICE_ROLE_KEY`
+for full Supabase Auth account management. `npm test` needs no live Supabase: it
 runs on PGlite, a real Postgres inside the test process.
 
 | Env | Default |
 |---|---|
 | `PORT` | `3000` |
-| `FIREBASE_SERVICE_ACCOUNT` | optional — service account JSON (raw or base64). Without it: **basic mode** (`/api/health` shows `"firebase": "basic"`): login, sign-up, adding teachers/admins and access on/off work; an admin can't change another user's password or login email, and deleted accounts stay in Firebase |
-| `FIREBASE_PROJECT_ID` / `FIREBASE_WEB_API_KEY` | default: this app's Firebase project |
+| `SUPABASE_SERVICE_ROLE_KEY` | recommended — service_role key from Supabase API settings. Without it: **basic mode** (`/api/health` shows `"auth": "basic"`): token checks and sign-ups work; admin password/email changes and deleting `auth.users` rows require `SUPABASE_SERVICE_ROLE_KEY` |
+| `SUPABASE_URL` / `SUPABASE_ANON_KEY` | `SUPABASE_URL` defaults from `DATABASE_URL`; `SUPABASE_ANON_KEY` is used for basic auth calls and token fallback |
+| `SUPABASE_JWT_SECRET` | optional — needed only for local HS256 JWT verification when asymmetric JWKS isn't used |
 | `DATABASE_URL` | **required** — Supabase Postgres connection string |
 | `DATABASE_CA_CERT` | optional — Supabase's SSL certificate (PEM, `\n` for line breaks). Set → the server certificate is verified |
 | `API_KEY` | unset → off. Set → every request except `/health` needs `X-API-Key` |
@@ -67,7 +64,7 @@ runs on PGlite, a real Postgres inside the test process.
    `postgresql://postgres.<ref>:<password>@aws-0-ap-south-1.pooler.supabase.com:6543/postgres`.
 3. Put it in `backend/.env` as `DATABASE_URL=…` (local), and on Vercel →
    Settings → Environment Variables as `DATABASE_URL` (with
-   `FIREBASE_SERVICE_ACCOUNT` and `API_KEY`), then redeploy.
+   `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY` and `API_KEY`), then redeploy.
 
 Tables and the Psychology seed are created on first start; `GET
 /api/health` shows `"storage": "supabase"`. Row level security is on for
@@ -76,8 +73,8 @@ can't read them — only the backend (database owner) can.
 
 `src/postgres.js` keeps the small synchronous API the routes use
 (`db.prepare(sql).get/all/run`, `?` placeholders) and runs `pg` in a
-worker thread (`src/pg-worker.js`). Tests use an in-memory fake Firebase
-(`test/fake-firebase.js`) and PGlite.
+worker thread (`src/pg-worker.js`). Tests use an in-memory fake auth provider
+(`test/fake-supabase-auth.js`) and PGlite.
 
 To keep cold starts fast, the database remembers what was done in a `meta`
 table: `schema_version` (`SCHEMA_VERSION` in `src/db.js`) and `seed_hash` (a hash of the seed files).
@@ -109,9 +106,9 @@ The syllabus can also be uploaded later from the app as CSV.
 
 Public: `GET /health`, `GET /auth/status`, `GET /auth/departments`,
 `POST /auth/setup`, `POST /auth/register` (create the account; the app then
-signs in with Firebase), `POST /auth/migrate`
+signs in with Supabase Auth), `POST /auth/migrate`
 
-Logged in (`Authorization: Bearer <Firebase ID token>`):
+Logged in (`Authorization: Bearer <Supabase access token>`):
 
 | | GET (everyone) | Write (admin) |
 |---|---|---|
@@ -124,7 +121,7 @@ Logged in (`Authorization: Bearer <Firebase ID token>`):
 
 Also `POST /auth/session` (`{ role, departmentId }` — checked right after
 login), `GET /auth/me`, `POST /admin/erase`. Users change their own
-password in the app through Firebase.
+password in the app through Supabase Auth.
 
 Uploads are all-or-nothing: every row is checked (course exists, teacher
 exists, valid day/time, no room/teacher clash) and nothing is saved if

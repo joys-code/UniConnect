@@ -15,7 +15,7 @@ class _Account {
   bool active = true;
 }
 
-/// A tiny stand-in for the Node backend plus Firebase login ([login]):
+/// A tiny stand-in for the Node backend plus Supabase Auth ([login]):
 /// sign-in, role check in /auth/session, read-only lists. Good enough to
 /// test the app's HTTP side.
 class FakeBackend {
@@ -342,7 +342,7 @@ class FakeBackend {
     };
   }
 
-  /// The phone's Firebase login, talking to this fake.
+  /// The phone's Supabase Auth login, talking to this fake.
   late final FakeLogin login = FakeLogin(this);
 
   ApiClient client() =>
@@ -1353,7 +1353,7 @@ class FakeBackend {
   }
 }
 
-/// Stand-in for Firebase sign-in: issues tokens the [FakeBackend] accepts.
+/// Stand-in for Supabase Auth sign-in: issues tokens the [FakeBackend] accepts.
 class FakeLogin implements LoginService {
   FakeLogin(this._server);
 
@@ -1368,14 +1368,14 @@ class FakeLogin implements LoginService {
     final acc = _server._accounts[email.trim().toLowerCase()];
     if (acc == null || acc.password != password) {
       throw const LoginException(
-        'invalid-credential',
+        'invalid_credentials',
         'Wrong email or password.',
       );
     }
     if (!acc.active) {
-      throw const LoginException('user-disabled', 'Your access is disabled.');
+      throw const LoginException('user_banned', 'Your access is disabled.');
     }
-    token = 'fb-${_server._next++}';
+    token = 'sb-${_server._next++}';
     _server._tokens[token!] = acc.user['email'] as String;
   }
 
@@ -1383,7 +1383,7 @@ class FakeLogin implements LoginService {
   Future<bool> signInWithGoogle() async {
     final email = _server.googleEmail;
     if (email == null) return false;
-    // Like Firebase + POST /auth/google: an unknown Google user becomes a
+    // Like Supabase Auth + POST /auth/google: an unknown Google user becomes a
     // student (the server decides; teachers/admins must exist).
     _server._accounts.putIfAbsent(
       email,
@@ -1398,7 +1398,7 @@ class FakeLogin implements LoginService {
         'department': FakeBackend.department,
       }, ''),
     );
-    token = 'fb-${_server._next++}';
+    token = 'sb-${_server._next++}';
     _server._tokens[token!] = email;
     return true;
   }

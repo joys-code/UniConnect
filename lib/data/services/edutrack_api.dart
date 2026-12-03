@@ -114,7 +114,7 @@ class EduTrackApi {
     }),
   );
 
-  /// Moves an account made before the switch to Firebase (same password).
+  /// Moves an account made before Supabase Auth (same password).
   Future<void> migrate(String email, String password) => client.post(
     '/auth/migrate',
     {'email': email.trim(), 'password': password},

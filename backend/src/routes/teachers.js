@@ -97,10 +97,10 @@ module.exports = function teacherRoutes(db, acc) {
       tx(db, () => {
         updateProfile();
         db.prepare(
-          `UPDATE users SET name = ?, email = ?, is_active = ?, firebase_uid = COALESCE(?, firebase_uid),
+          `UPDATE users SET name = ?, email = ?, is_active = ?, auth_uid = COALESCE(?, auth_uid),
                   tokens_valid_after = ?, password_hash = CASE WHEN ? THEN '' ELSE password_hash END
             WHERE id = ?`,
-        ).run(b.name, b.email, b.hasAccess ? 1 : 0, login.firebaseUid, login.validAfter, b.password ? 1 : 0, account.id);
+        ).run(b.name, b.email, b.hasAccess ? 1 : 0, login.authUid, login.validAfter, b.password ? 1 : 0, account.id);
       });
     } else {
       if (!b.password) throw bad('Set a login password for the teacher.');
@@ -125,7 +125,7 @@ module.exports = function teacherRoutes(db, acc) {
     const t = find(req);
     const account = accountOf.get(t.id);
     db.prepare('DELETE FROM teachers WHERE id = ?').run(t.id);
-    await acc.deleteLogins([account?.firebase_uid]);
+    await acc.deleteLogins([account?.auth_uid]);
     res.status(204).end();
   });
 

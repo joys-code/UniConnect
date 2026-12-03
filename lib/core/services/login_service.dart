@@ -1,11 +1,10 @@
-import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../errors/app_exception.dart';
 
-/// Email/password login. The app signs in here, then sends the ID token to
-/// the EduTrack backend, which knows the role and department.
+/// Email/password login. The app signs in with Supabase Auth, then sends the
+/// access token to the EduTrack backend, which knows the role and department.
 abstract class LoginService {
   /// True when a login is saved on this phone.
   bool get hasSession;
@@ -13,11 +12,11 @@ abstract class LoginService {
   /// Throws [LoginException].
   Future<void> signIn(String email, String password);
 
-  /// "Continue with Google": the Google account picker, then Firebase.
+  /// "Continue with Google": the Google account picker, then Supabase Auth.
   /// Returns false when the user closed the picker. Throws [LoginException].
   Future<bool> signInWithGoogle();
 
-  /// The current ID token (refreshed automatically when it is old), or
+  /// The current access token (refreshed automatically when it is old), or
   /// null when nobody is signed in.
   Future<String?> idToken();
 
@@ -27,44 +26,58 @@ abstract class LoginService {
   Future<void> changePassword(String current, String next);
 }
 
-/// A login error with a message the UI can show. [code] is Firebase's
-/// error code, e.g. `invalid-credential`, `user-disabled`.
+/// A login error with a message the UI can show. [code] is the normalized
+/// auth error code, e.g. `invalid_credentials`, `user_banned`.
 class LoginException extends AppException {
   const LoginException(this.code, super.message);
 
   final String code;
 
-  /// Firebase couldn't confirm the email + password. The account may
-  /// still be an old (pre-Firebase) one that the backend can move over.
+  /// Supabase Auth couldn't confirm the email + password. The account may
+  /// still be a legacy (password_hash) one that the backend can migrate.
   bool get maybeOldAccount =>
+      code == 'invalid_credentials' ||
+      code == 'invalid_grant' ||
+      code == 'user_not_found' ||
       code == 'invalid-credential' ||
       code == 'user-not-found' ||
       code == 'wrong-password' ||
       code == 'INVALID_LOGIN_CREDENTIALS';
 }
 
-/// Firebase project settings (from google-services.json). Given in code so
-/// the app needs no Google Services Gradle plugin. Each value can be set in
-/// `.env` (FIREBASE_API_KEY, FIREBASE_APP_ID, …) via
-/// `--dart-define-from-file=.env`; a missing or empty one uses the default.
-///
-/// The Android app id belongs to the package name (applicationId in
-/// android/app/build.gradle.kts, `com.edutrack.app`): after registering
-/// that package in the Firebase console, put its new app id here and in
-/// .env.example.
-class FirebaseConfig {
-  FirebaseConfig._();
+/// Supabase Auth and Google Sign-In settings. Values come from `--dart-define`
+/// or `--dart-define-from-file=.env`; [url] defaults to the project's Supabase
+/// instance when omitted.
+class SupabaseConfig {
+  SupabaseConfig._();
 
-  static const _apiKey = String.fromEnvironment('FIREBASE_API_KEY');
-  static const _appId = String.fromEnvironment('FIREBASE_APP_ID');
-  static const _senderId = String.fromEnvironment('FIREBASE_SENDER_ID');
-  static const _projectId = String.fromEnvironment('FIREBASE_PROJECT_ID');
-  static const _bucket = String.fromEnvironment('FIREBASE_STORAGE_BUCKET');
+  static const _defaultUrl = 'https://rpsokyjltxzqguthkbnd.supabase.co';
+  static const _url = String.fromEnvironment('SUPABASE_URL');
+  static const _publishableKey = String.fromEnvironment(
+    'SUPABASE_PUBLISHABLE_KEY',
+  );
+  static const _anonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
+  static const _legacyKey = String.fromEnvironment('SUPABASE_KEY');
   static const _webClientId = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
 
-  /// The "Web client" OAuth id of the Firebase project (Firebase console →
-  /// Authentication → Sign-in method → Google → Web SDK configuration).
-  /// Google sign-in needs it to give the app an ID token for Firebase.
+  static String get url {
+    final value = _or(_url, _defaultUrl);
+    return value.endsWith('/') ? value.substring(0, value.length - 1) : value;
+  }
+
+  /// Supabase publishable / anon key (safe for client apps).
+  static String get publishableKey {
+    for (final candidate in [_publishableKey, _anonKey, _legacyKey]) {
+      final trimmed = candidate.trim();
+      if (trimmed.isNotEmpty) return trimmed;
+    }
+    return '';
+  }
+
+  static bool get isConfigured => url.isNotEmpty && publishableKey.isNotEmpty;
+
+  /// Web OAuth Client ID registered in Google Cloud Console & Supabase Google
+  /// Auth provider settings.
   static String get googleWebClientId => _or(
     _webClientId,
     '328739659198-6abe00aesep3tbkc6r7gb0j6fcg6hovg.apps.googleusercontent.com',
@@ -72,33 +85,46 @@ class FirebaseConfig {
 
   static String _or(String value, String fallback) =>
       value.trim().isEmpty ? fallback : value.trim();
-
-  static final options = FirebaseOptions(
-    apiKey: _or(_apiKey, 'AIzaSyBQxrzCKdO4nXVX-XvQ81IIpXGuZPop2Mw'),
-    appId: _or(_appId, '1:328739659198:android:1aa8dd91db65d31b686def'),
-    messagingSenderId: _or(_senderId, '328739659198'),
-    projectId: _or(_projectId, 'versity-management-ecad3'),
-    storageBucket: _or(_bucket, 'versity-management-ecad3.firebasestorage.app'),
-  );
 }
 
-class FirebaseLoginService implements LoginService {
-  FirebaseLoginService([FirebaseAuth? auth])
-    : _auth = auth ?? FirebaseAuth.instance;
+class SupabaseLoginService implements LoginService {
+  SupabaseLoginService([GoTrueClient? auth]) : _authOverride = auth;
 
-  final FirebaseAuth _auth;
+  final GoTrueClient? _authOverride;
+
+  GoTrueClient? get _authOrNull {
+    if (_authOverride != null) return _authOverride;
+    try {
+      return Supabase.instance.client.auth;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  GoTrueClient get _requireAuth {
+    final auth = _authOrNull;
+    if (auth == null) {
+      throw const LoginException(
+        'supabase-not-configured',
+        'Supabase Auth is not configured yet. Add SUPABASE_URL and '
+            'SUPABASE_ANON_KEY to .env and rebuild with '
+            '--dart-define-from-file=.env.',
+      );
+    }
+    return auth;
+  }
 
   @override
-  bool get hasSession => _auth.currentUser != null;
+  bool get hasSession => _authOrNull?.currentSession != null;
 
   @override
   Future<void> signIn(String email, String password) async {
     try {
-      await _auth.signInWithEmailAndPassword(
+      await _requireAuth.signInWithPassword(
         email: email.trim(),
         password: password,
       );
-    } on FirebaseAuthException catch (e) {
+    } on AuthException catch (e) {
       throw _friendly(e);
     }
   }
@@ -107,12 +133,13 @@ class FirebaseLoginService implements LoginService {
 
   @override
   Future<bool> signInWithGoogle() async {
+    final auth = _requireAuth;
     final google = GoogleSignIn.instance;
     final GoogleSignInAccount account;
     try {
       if (!_googleReady) {
         await google.initialize(
-          serverClientId: FirebaseConfig.googleWebClientId,
+          serverClientId: SupabaseConfig.googleWebClientId,
         );
         _googleReady = true;
       }
@@ -133,10 +160,11 @@ class FirebaseLoginService implements LoginService {
       );
     }
     try {
-      await _auth.signInWithCredential(
-        GoogleAuthProvider.credential(idToken: idToken),
+      await auth.signInWithIdToken(
+        provider: OAuthProvider.google,
+        idToken: idToken,
       );
-    } on FirebaseAuthException catch (e) {
+    } on AuthException catch (e) {
       throw _friendly(e);
     }
     return true;
@@ -144,17 +172,33 @@ class FirebaseLoginService implements LoginService {
 
   @override
   Future<String?> idToken() async {
+    final auth = _authOrNull;
+    if (auth == null) return null;
+    final session = auth.currentSession;
+    if (session == null) return null;
+    if (!session.isExpired) return session.accessToken;
     try {
-      return await _auth.currentUser?.getIdToken();
-    } on FirebaseAuthException catch (e) {
-      // Disabled / deleted login, or the session was ended by the admin.
+      final fresh = await auth.getSession();
+      return fresh?.accessToken ?? session.accessToken;
+    } on AuthRetryableFetchException {
+      // Offline / transient fetch failure: keep the cached token so API calls
+      // fail cleanly as NetworkException instead of logging the user out.
+      return session.accessToken;
+    } on AuthException catch (e) {
+      if (_isNetworkError(e)) return session.accessToken;
+      // Disabled / deleted login, or expired/revoked refresh token.
       throw _friendly(e);
     }
   }
 
   @override
   Future<void> signOut() async {
-    await _auth.signOut();
+    final auth = _authOrNull;
+    if (auth != null) {
+      try {
+        await auth.signOut();
+      } catch (_) {}
+    }
     // So the next "Continue with Google" shows the account picker again.
     if (_googleReady) {
       try {
@@ -165,55 +209,99 @@ class FirebaseLoginService implements LoginService {
 
   @override
   Future<void> changePassword(String current, String next) async {
-    final user = _auth.currentUser;
+    final auth = _requireAuth;
+    final user = auth.currentUser;
     if (user == null || user.email == null) {
       throw const LoginException('no-user', 'Please log in again.');
     }
-    if (!user.providerData.any((p) => p.providerId == 'password')) {
+    final providers = user.appMetadata['providers'];
+    final hasEmailProvider =
+        (user.identities?.any((i) => i.provider == 'email') ?? false) ||
+        user.appMetadata['provider'] == 'email' ||
+        (providers is List && providers.contains('email'));
+    if (!hasEmailProvider) {
       throw const LoginException(
         'no-password',
         'You log in with Google, so there is no EduTrack password to change.',
       );
     }
     try {
-      await user.reauthenticateWithCredential(
-        EmailAuthProvider.credential(email: user.email!, password: current),
-      );
-      await user.updatePassword(next);
-    } on FirebaseAuthException catch (e) {
+      await auth.signInWithPassword(email: user.email!, password: current);
+      await auth.updateUser(UserAttributes(password: next));
+    } on AuthException catch (e) {
       final f = _friendly(e);
       throw f.maybeOldAccount
-          ? LoginException(e.code, 'Current password is wrong.')
+          ? LoginException(f.code, 'Current password is wrong.')
           : f;
     }
   }
 
-  static LoginException _friendly(FirebaseAuthException e) {
-    final message = switch (e.code) {
-      'invalid-credential' ||
-      'user-not-found' ||
-      'wrong-password' ||
-      'INVALID_LOGIN_CREDENTIALS' => 'Wrong email or password.',
-      'invalid-email' => 'Enter a valid email.',
-      'configuration-not-found' || 'CONFIGURATION_NOT_FOUND' =>
-        'Firebase login is not set up yet. Ask the admin to open '
-            'Firebase console → Authentication → Get started.',
-      'operation-not-allowed' =>
-        'This login method is turned off in Firebase. '
-            'Ask the admin to turn it on in Firebase console.',
-      'account-exists-with-different-credential' =>
-        'This email already has a password login. '
-            'Log in with your email and password.',
-      'user-disabled' => 'Your access is disabled. Please contact the admin.',
-      'too-many-requests' =>
-        'Too many tries. Please wait a few minutes and try again.',
-      'network-request-failed' =>
+  static bool _isNetworkError(AuthException e) {
+    if (e is AuthRetryableFetchException) return true;
+    final msg = e.message.toLowerCase();
+    return msg.contains('socketexception') ||
+        msg.contains('failed host lookup') ||
+        msg.contains('connection refused') ||
+        msg.contains('clientexception') ||
+        msg.contains('network');
+  }
+
+  static LoginException _friendly(AuthException e) {
+    if (_isNetworkError(e)) {
+      return const LoginException(
+        'network-request-failed',
         'No internet connection. Please check it and try again.',
-      'weak-password' => 'Password must be at least 6 characters.',
-      'requires-recent-login' ||
-      'user-token-expired' => 'Session expired. Please log in again.',
-      _ => e.message ?? 'Login failed (${e.code}).',
+      );
+    }
+    final msg = e.message;
+    final lower = msg.toLowerCase();
+    var code = (e.code ?? '').trim();
+    if (code.isEmpty) {
+      if (lower.contains('invalid login credentials') ||
+          lower.contains('invalid_grant')) {
+        code = 'invalid_credentials';
+      } else if (lower.contains('email not confirmed')) {
+        code = 'email_not_confirmed';
+      } else if (lower.contains('already registered') ||
+          lower.contains('user already exists')) {
+        code = 'user_already_exists';
+      } else if (lower.contains('password should be at least') ||
+          lower.contains('weak password')) {
+        code = 'weak_password';
+      } else if (lower.contains('user not found')) {
+        code = 'user_not_found';
+      } else if (lower.contains('banned')) {
+        code = 'user_banned';
+      } else if (e.statusCode == '429') {
+        code = 'over_request_rate_limit';
+      } else {
+        code = e.statusCode ?? 'auth_error';
+      }
+    }
+
+    final friendly = switch (code) {
+      'invalid_credentials' ||
+      'invalid_grant' ||
+      'user_not_found' => 'Wrong email or password.',
+      'email_not_confirmed' =>
+        'Please verify your email address before signing in.',
+      'email_provider_disabled' || 'provider_disabled' || 'signup_disabled' =>
+        'This login method is turned off in Supabase Auth. '
+            'Ask the admin to turn it on in the Supabase dashboard.',
+      'user_banned' => 'Your access is disabled. Please contact the admin.',
+      'over_request_rate_limit' || 'over_email_send_rate_limit' =>
+        'Too many tries. Please wait a few minutes and try again.',
+      'weak_password' => 'Password must be at least 6 characters.',
+      'same_password' => 'Choose a different new password.',
+      'session_expired' ||
+      'session_not_found' ||
+      'session_missing' ||
+      'bad_jwt' ||
+      'reauthentication_needed' => 'Session expired. Please log in again.',
+      'validation_failed' when lower.contains('email') =>
+        'Enter a valid email.',
+      _ => msg.isNotEmpty ? msg : 'Login failed ($code).',
     };
-    return LoginException(e.code, message);
+    return LoginException(code, friendly);
   }
 }

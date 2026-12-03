@@ -1,7 +1,7 @@
 {
   "name": "edutrack-backend",
   "version": "1.0.0",
-  "description": "EduTrack API: departments, syllabus, routine and exams on Supabase Postgres, Firebase login, roles (admin / teacher / student).",
+  "description": "EduTrack API: departments, syllabus, routine and exams on Supabase Postgres, Supabase Auth, roles (admin / teacher / student).",
   "private": true,
   "type": "commonjs",
   "main": "src/server.js",

@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS users (
   is_super           INTEGER NOT NULL DEFAULT 0,
   teacher_id         TEXT REFERENCES teachers(id) ON DELETE CASCADE,
   token_version      INTEGER NOT NULL DEFAULT 0,
-  firebase_uid       TEXT UNIQUE,
+  auth_uid           TEXT UNIQUE,
   tokens_valid_after BIGINT NOT NULL DEFAULT 0
 );
 
@@ -244,6 +244,7 @@ ALTER TABLE teachers ADD COLUMN IF NOT EXISTS qualification TEXT NOT NULL DEFAUL
 ALTER TABLE teachers ADD COLUMN IF NOT EXISTS joined_year INTEGER;
 ALTER TABLE teachers ADD COLUMN IF NOT EXISTS photo TEXT NOT NULL DEFAULT '';
 
+ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_uid TEXT UNIQUE;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS student_id CITEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS semester INTEGER;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS academic_session TEXT NOT NULL DEFAULT '';
@@ -277,7 +278,7 @@ ${TABLES.map((t) => `ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY;`).join('\n')}
  * already has this version skips the schema at start — Vercel starts cold
  * often and every statement is a network round trip.
  */
-const SCHEMA_VERSION = 'uni-3';
+const SCHEMA_VERSION = 'supa-4';
 
 /** Supabase (or any Postgres) from a connection string. */
 function openDb(url, { ca } = {}) {

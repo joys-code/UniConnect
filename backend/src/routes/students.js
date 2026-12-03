@@ -161,7 +161,7 @@ module.exports = function studentRoutes(db, acc) {
     });
     db.prepare(
       `UPDATE users SET name = ?, email = ?, student_id = ?, semester = ?, academic_session = ?,
-              phone = ?, address = ?, is_active = ?, firebase_uid = COALESCE(?, firebase_uid),
+              phone = ?, address = ?, is_active = ?, auth_uid = COALESCE(?, auth_uid),
               tokens_valid_after = ?, password_hash = CASE WHEN ? THEN '' ELSE password_hash END
         WHERE id = ?`,
     ).run(
@@ -170,7 +170,7 @@ module.exports = function studentRoutes(db, acc) {
       req.body.academicSession === undefined ? (u.academic_session ?? '') : parseSession(req.body.academicSession),
       req.body.phone === undefined ? (u.phone ?? '') : str(req.body.phone),
       req.body.address === undefined ? (u.address ?? '') : str(req.body.address),
-      isActive ? 1 : 0, login.firebaseUid, login.validAfter, password ? 1 : 0, u.id,
+      isActive ? 1 : 0, login.authUid, login.validAfter, password ? 1 : 0, u.id,
     );
     logActivity(db, req, {
       action: 'update', entity: 'student', entityId: u.id, details: name, departmentId: u.department_id,
@@ -183,7 +183,7 @@ module.exports = function studentRoutes(db, acc) {
     assertDept(req, u.department_id, 'This student');
     if (u.id === req.user.id) throw bad('You cannot delete your own account.');
     db.prepare('DELETE FROM users WHERE id = ?').run(u.id);
-    await acc.deleteLogins([u.firebase_uid]);
+    await acc.deleteLogins([u.auth_uid]);
     logActivity(db, req, {
       action: 'delete', entity: 'student', entityId: u.id, details: u.name, departmentId: u.department_id,
     });

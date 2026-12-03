@@ -12,8 +12,8 @@ const TOO_BIG = 'The file is too big (max about 3 MB). Split it or remove extra 
 
 /**
  * Builds the API. Every route below /api (except /api/auth/*) needs a
- * Firebase ID token, and only sees data of the logged-in user's department.
- * config.firebase verifies tokens and manages logins (see firebase.js).
+ * Supabase Auth token, and only sees data of the logged-in user's department.
+ * config.auth verifies tokens and manages logins (see supabase_auth.js).
  *
  *   admin   → full CRUD on syllabus, teachers, routine, exams, accounts
  *   teacher → read only
@@ -42,7 +42,7 @@ function createApp(db, config) {
   // app checks that too (csv_upload_screen.dart → maxUploadBytes).
   app.use(express.json({ limit: MAX_BODY }));
 
-  app.get('/api/health', (_req, res) => res.json({ ok: true, storage: config.storage ?? 'local', firebase: config.firebaseMode ?? 'full' }));
+  app.get('/api/health', (_req, res) => res.json({ ok: true, storage: config.storage ?? 'local', auth: config.authMode ?? 'full' }));
 
   // When API_KEY is set, every other request must send it as "X-API-Key".
   if (config.apiKey) {
@@ -54,8 +54,8 @@ function createApp(db, config) {
   app.use('/api/auth', require('./routes/auth')(db, config));
 
   const api = express.Router();
-  const acc = accounts(db, config.firebase);
-  api.use(authenticate(db, config.firebase));
+  const acc = accounts(db, config.auth);
+  api.use(authenticate(db, config.auth));
   // A main admin without a home department must open one first
   // (X-Department-Id) for anything except departments, users, and explore.
   api.use((req, _res, next) => {
@@ -100,9 +100,9 @@ function createApp(db, config) {
   api.post('/admin/erase', requireRole('admin'), async (req, res) => {
     const dept = req.user.department_id;
     const logins = db
-      .prepare("SELECT firebase_uid FROM users WHERE department_id = ? AND role = 'teacher'")
+      .prepare("SELECT auth_uid FROM users WHERE department_id = ? AND role = 'teacher'")
       .all(dept)
-      .map((u) => u.firebase_uid);
+      .map((u) => u.auth_uid);
     tx(db, () => {
       db.prepare('DELETE FROM exams WHERE department_id = ?').run(dept);
       db.prepare('DELETE FROM schedules WHERE department_id = ?').run(dept);

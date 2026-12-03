@@ -1,4 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:student_management_app/core/errors/app_exception.dart';
 import 'package:student_management_app/core/services/key_value_store.dart';
 import 'package:student_management_app/core/services/login_service.dart';
@@ -32,7 +37,7 @@ void main() {
     );
   });
 
-  group('AuthProvider (Firebase login)', () {
+  group('AuthProvider (Supabase login)', () {
     test(
       'Continue with Google: student account in the chosen department',
       () async {
@@ -87,7 +92,7 @@ void main() {
       );
     });
 
-    test('login sends the Firebase ID token as Bearer', () async {
+    test('login sends the Supabase access token as Bearer', () async {
       await auth.signIn(
         email: 'rahima@psy.edu',
         password: 'teach123',
@@ -95,7 +100,7 @@ void main() {
       );
       expect(auth.currentUser!.role, UserRole.teacher);
       expect(auth.currentUser!.department!.code, 'PSY');
-      expect(server.login.token, startsWith('fb-'));
+      expect(server.login.token, startsWith('sb-'));
 
       await auth.api.me();
       expect(
@@ -119,7 +124,7 @@ void main() {
           ),
         ),
       );
-      // Firebase said no, so the app asked the server to move an old account.
+      // Supabase Auth said no, so the app asked the server to move an old account.
       expect(server.requests.last.url.path, '/api/auth/migrate');
       await expectLater(
         auth.signIn(
@@ -130,7 +135,7 @@ void main() {
         throwsA(isA<ApiException>().having((e) => e.statusCode, 'status', 403)),
       );
       expect(auth.isLoggedIn, isFalse);
-      // Wrong role: the Firebase login is ended again.
+      // Wrong role: the Supabase session is ended again.
       expect(server.login.hasSession, isFalse);
     });
 
@@ -451,5 +456,108 @@ void main() {
     expect(restored.systemRole, SystemRole.user);
     expect(restored.departmentId, 1);
     expect(restored.isActive, isTrue);
+  });
+
+  group('SupabaseLoginService', () {
+    String fakeJwt(int expSeconds) {
+      String b64(Object obj) =>
+          base64Url.encode(utf8.encode(jsonEncode(obj))).replaceAll('=', '');
+      return '${b64({'alg': 'HS256', 'typ': 'JWT'})}'
+          '.${b64({'sub': 'sb-u1', 'exp': expSeconds})}'
+          '.sig';
+    }
+
+    test('fails gracefully when Supabase is not initialized', () async {
+      expect(SupabaseConfig.url, 'https://rpsokyjltxzqguthkbnd.supabase.co');
+      final service = SupabaseLoginService();
+      expect(service.hasSession, isFalse);
+      expect(await service.idToken(), isNull);
+      await expectLater(
+        service.signIn('a@psy.edu', 'secret1'),
+        throwsA(
+          isA<LoginException>().having(
+            (e) => e.code,
+            'code',
+            'supabase-not-configured',
+          ),
+        ),
+      );
+    });
+
+    test(
+      'signs in, returns access token, maps invalid credentials, and signs out',
+      () async {
+        final exp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600;
+        final token = fakeJwt(exp);
+        final client = GoTrueClient(
+          url: 'https://rpsokyjltxzqguthkbnd.supabase.co/auth/v1',
+          autoRefreshToken: false,
+          httpClient: MockClient((request) async {
+            if (request.url.path.endsWith('/token') &&
+                request.url.queryParameters['grant_type'] == 'password') {
+              final body = jsonDecode(request.body) as Map<String, dynamic>;
+              if (body['password'] == 'secret1') {
+                return http.Response(
+                  jsonEncode({
+                    'access_token': token,
+                    'token_type': 'bearer',
+                    'expires_in': 3600,
+                    'refresh_token': 'refresh-1',
+                    'user': {
+                      'id': 'sb-u1',
+                      'aud': 'authenticated',
+                      'email': 'stu@psy.edu',
+                      'created_at': '2026-01-01T00:00:00Z',
+                      'app_metadata': {
+                        'provider': 'email',
+                        'providers': ['email'],
+                      },
+                    },
+                  }),
+                  200,
+                  headers: {'content-type': 'application/json'},
+                );
+              }
+              return http.Response(
+                jsonEncode({
+                  'error_code': 'invalid_credentials',
+                  'msg': 'Invalid login credentials',
+                }),
+                400,
+                headers: {'content-type': 'application/json'},
+              );
+            }
+            if (request.url.path.endsWith('/logout')) {
+              return http.Response('', 204);
+            }
+            return http.Response('{}', 404);
+          }),
+        );
+
+        final service = SupabaseLoginService(client);
+        expect(service.hasSession, isFalse);
+
+        await expectLater(
+          service.signIn('stu@psy.edu', 'wrong'),
+          throwsA(
+            isA<LoginException>()
+                .having((e) => e.maybeOldAccount, 'maybeOldAccount', isTrue)
+                .having(
+                  (e) => e.message,
+                  'message',
+                  'Wrong email or password.',
+                ),
+          ),
+        );
+
+        await service.signIn('stu@psy.edu', 'secret1');
+        expect(service.hasSession, isTrue);
+        expect(await service.idToken(), token);
+
+        await service.signOut();
+        expect(service.hasSession, isFalse);
+        client.dispose();
+      },
+    );
   });
 }

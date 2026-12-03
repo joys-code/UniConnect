@@ -11,7 +11,7 @@ import '../data/models/department.dart';
 import '../data/models/user_role.dart';
 import '../data/services/edutrack_api.dart';
 
-/// Who is logged in. The login itself is Firebase Authentication
+/// Who is logged in. The login itself is Supabase Auth
 /// ([LoginService]); the EduTrack server gives the role and department.
 /// Logs the user out as soon as the server says the login is no longer
 /// valid (Admin turned access off, deleted the account, or changed the
@@ -112,7 +112,7 @@ class AuthProvider extends ChangeNotifier {
     await store.remove(_oldTokenKey);
     final saved = store.getString(_userKey);
     if (saved != null && !login.hasSession) {
-      // Saved from before Firebase, or signed out: log in again.
+      // Saved from before Supabase Auth, or signed out: log in again.
       await store.remove(_userKey);
       await store.remove(_actingKey);
     } else if (saved != null) {
@@ -198,9 +198,9 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  /// Firebase sign-in, then the server checks role + department.
+  /// Supabase Auth sign-in, then the server checks role + department.
   /// Without [role] the server's role for this account is used.
-  /// An account made before Firebase is moved over on its first login.
+  /// An account made before Supabase Auth is moved over on its first login.
   Future<AppUser> signIn({
     required String email,
     required String password,
@@ -308,7 +308,7 @@ class AuthProvider extends ChangeNotifier {
     await refreshStatus();
   }
 
-  /// Through Firebase: checks the current password first.
+  /// Through Supabase Auth: checks the current password first.
   Future<void> changePassword(String current, String next) =>
       login.changePassword(current, next);
 
@@ -344,7 +344,7 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    // End the Firebase login first, so nothing can use it meanwhile.
+    // End the Supabase Auth login first, so nothing can use it meanwhile.
     final signOut = login.signOut();
     _user = null;
     _acting = null;
@@ -361,8 +361,8 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  /// After Firebase sign-in: the server confirms role + department.
-  /// If it refuses, the Firebase login is ended again.
+  /// After Supabase Auth sign-in: the server confirms role + department.
+  /// If it refuses, the Supabase session is ended again.
   Future<AppUser> _openSession({UserRole? role, int? departmentId}) async {
     final provider = login.idToken;
     client.tokenProvider = provider;
