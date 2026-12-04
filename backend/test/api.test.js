@@ -996,3 +996,61 @@ test('supabase_auth derives project URL and verifies ES256 JWKS and HS256 JWTs',
 
   await assert.rejects(() => verifier.verifyIdToken(`${esToken.slice(0, -4)}xxxx`), /Invalid or expired/);
 });
+
+test('POST /auth/complete-signup creates OTP-verified student account and sb_secret avoids Bearer header', async () => {
+  const supabaseUrl = 'https://rpsokyjltxzqguthkbnd.supabase.co';
+  let capturedHeaders = null;
+  const secretClient = createSupabaseAuth(
+    { url: supabaseUrl, serviceRoleKey: 'sb_secret_test_opaque_key' },
+    {
+      fetchImpl: async (_url, opts) => {
+        capturedHeaders = opts.headers;
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ id: 'uid-secret-1' }),
+        };
+      },
+    },
+  );
+  const createdUid = await secretClient.createUser({
+    email: 'secret@psy.edu',
+    password: 'password1',
+    displayName: 'Secret User',
+  });
+  assert.equal(createdUid, 'uid-secret-1');
+  assert.equal(capturedHeaders.apikey, 'sb_secret_test_opaque_key');
+  assert.equal(capturedHeaders.Authorization, undefined);
+
+  const sb = fakeSupabaseAuth();
+  const fresh = openTestDb();
+  seedDepartments(fresh);
+  const srv = createApp(fresh, { auth: sb, logRequests: false }).listen(0, '127.0.0.1');
+  await new Promise((r) => srv.once('listening', r));
+  const url = `http://127.0.0.1:${srv.address().port}/api`;
+  try {
+    const psy = fresh.prepare("SELECT id FROM departments WHERE code = 'PSY'").get().id;
+    const tok = sb.signInWithGoogle('otpuser@psy.edu', 'OTP User').token;
+    const res = await fetch(`${url}/auth/complete-signup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${tok}` },
+      body: JSON.stringify({ role: 'student', name: 'OTP Student', departmentId: psy }),
+    }).then(async (r) => ({ status: r.status, body: await r.json() }));
+    assert.equal(res.status, 201);
+    assert.equal(res.body.user.role, 'student');
+    assert.equal(res.body.user.name, 'OTP Student');
+    assert.equal(res.body.user.departmentId, psy);
+    assert.match(res.body.user.studentId, /^STU-\d{4}-/);
+
+    const again = await fetch(`${url}/auth/complete-signup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${tok}` },
+      body: JSON.stringify({ role: 'student' }),
+    }).then(async (r) => ({ status: r.status, body: await r.json() }));
+    assert.equal(again.status, 200);
+    assert.equal(again.body.user.id, res.body.user.id);
+  } finally {
+    srv.close();
+    fresh.close();
+  }
+});

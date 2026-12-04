@@ -20,6 +20,7 @@ import 'package:student_management_app/features/admin/departments/assign_lab_adm
 import 'package:student_management_app/features/admin/users/admin_users_section.dart';
 import 'package:student_management_app/features/admin/users/edit_user_access_screen.dart';
 import 'package:student_management_app/features/auth/login_screen.dart';
+import 'package:student_management_app/features/auth/otp_verification_screen.dart';
 import 'package:student_management_app/features/auth/register_screen.dart';
 import 'package:student_management_app/features/explore/course_detail_screen.dart';
 import 'package:student_management_app/features/explore/department_detail_screen.dart';
@@ -1558,6 +1559,93 @@ void main() {
       server3.googleEmail = 'tanvir@gmail.com';
       await _reveal(tester, find.byKey(const Key('google-register')));
       await tester.tap(find.byKey(const Key('google-register')));
+      await tester.pumpAndSettle();
+      expect(find.byType(StudentHome), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Supabase OTP verification flow covers signup OTP, resend, invalid code error, and unconfirmed sign-in recovery',
+    (tester) async {
+      // 1. Register with OTP enabled -> OtpVerificationScreen -> wrong code error ->
+      //    resend code -> valid OTP -> StudentHome.
+      final server = FakeBackend()..requireOtp = true;
+      await _bootApp(tester, server);
+
+      await _reveal(tester, find.byKey(const Key('login-register-link')));
+      await tester.tap(find.byKey(const Key('login-register-link')));
+      await tester.pumpAndSettle();
+      expect(find.byType(RegisterScreen), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('register-name')),
+        'Arif Hasan',
+      );
+      await tester.enterText(
+        find.byKey(const Key('register-email')),
+        'arif@psy.edu',
+      );
+      await tester.enterText(
+        find.byKey(const Key('register-password')),
+        'study123',
+      );
+      await tester.enterText(
+        find.byKey(const Key('register-confirm')),
+        'study123',
+      );
+      await _reveal(tester, find.byKey(const Key('register-submit')));
+      await tester.tap(find.byKey(const Key('register-submit')));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(OtpVerificationScreen), findsOneWidget);
+      expect(find.textContaining('arif@psy.edu'), findsOneWidget);
+
+      await tester.enterText(find.byKey(const Key('otp-code-field')), '000000');
+      await tester.tap(find.byKey(const Key('otp-verify-submit')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('otp-error-banner')), findsOneWidget);
+
+      // Advance cooldown timer past 60s to enable Resend OTP.
+      await tester.pump(const Duration(seconds: 61));
+      await tester.tap(find.byKey(const Key('otp-resend-button')));
+      await tester.pumpAndSettle();
+      expect(server.otpResends, 1);
+      expect(find.byKey(const Key('otp-info-banner')), findsOneWidget);
+
+      await tester.enterText(find.byKey(const Key('otp-code-field')), '123456');
+      await tester.tap(find.byKey(const Key('otp-verify-submit')));
+      await tester.pumpAndSettle();
+      expect(find.byType(StudentHome), findsOneWidget);
+
+      // 2. Unconfirmed account signing in from LoginScreen gets a Verify OTP button.
+      final server2 = FakeBackend()..requireOtp = true;
+      await server2.login.signUp(
+        name: 'Pending Student',
+        email: 'pending@psy.edu',
+        password: 'study123',
+      );
+      await _bootApp(tester, server2);
+      await tester.enterText(
+        find.byKey(const Key('login-email')),
+        'pending@psy.edu',
+      );
+      await tester.enterText(
+        find.byKey(const Key('login-password')),
+        'study123',
+      );
+      await _reveal(tester, find.byKey(const Key('login-submit')));
+      await tester.tap(find.byKey(const Key('login-submit')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('login-error-banner')), findsOneWidget);
+      expect(find.text('Verify OTP'), findsOneWidget);
+
+      await tester.tap(find.text('Verify OTP'));
+      await tester.pumpAndSettle();
+      expect(find.byType(OtpVerificationScreen), findsOneWidget);
+
+      await tester.enterText(find.byKey(const Key('otp-code-field')), '123456');
+      await tester.tap(find.byKey(const Key('otp-verify-submit')));
       await tester.pumpAndSettle();
       expect(find.byType(StudentHome), findsOneWidget);
     },

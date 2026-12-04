@@ -127,9 +127,13 @@ class ApiClient {
       '← ${res.statusCode} $method $path (${ms}ms): ${_short(res.body)}',
     );
 
-    final message = decoded is Map && decoded['error'] is String
+    final rawMessage = decoded is Map && decoded['error'] is String
         ? decoded['error'] as String
         : 'Server error (${res.statusCode}).';
+    final message =
+        res.statusCode == 401 && sentToken == null && ApiConfig.apiKey.isEmpty
+        ? '$rawMessage Run/build with --dart-define-from-file=.env.'
+        : rawMessage;
     // Only kick out if this login is still the current one.
     if (res.statusCode == 401 &&
         sentToken != null &&

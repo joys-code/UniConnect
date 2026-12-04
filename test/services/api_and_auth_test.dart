@@ -565,5 +565,175 @@ void main() {
         client.dispose();
       },
     );
+
+    test('signUp returns OTP requirement, verifyEmailOtp establishes session, and resend works', () async {
+      final exp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600;
+      final token = fakeJwt(exp);
+      var resendCalls = 0;
+      final client = GoTrueClient(
+        url: 'https://rpsokyjltxzqguthkbnd.supabase.co/auth/v1',
+        autoRefreshToken: false,
+        asyncStorage: _MemoryGotrueStorage(),
+        httpClient: MockClient((request) async {
+          if (request.url.path.endsWith('/signup')) {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            if (body['email'] == 'existing@psy.edu') {
+              return http.Response(
+                jsonEncode({
+                  'id': 'sb-dup',
+                  'aud': 'authenticated',
+                  'email': 'existing@psy.edu',
+                  'created_at': '2026-01-01T00:00:00Z',
+                  'identities': [],
+                }),
+                200,
+                headers: {'content-type': 'application/json'},
+              );
+            }
+            return http.Response(
+              jsonEncode({
+                'id': 'sb-new-1',
+                'aud': 'authenticated',
+                'email': body['email'],
+                'created_at': '2026-01-01T00:00:00Z',
+                'identities': [
+                  {
+                    'id': 'id-1',
+                    'user_id': 'sb-new-1',
+                    'provider': 'email',
+                    'identity_data': {'email': body['email']},
+                  },
+                ],
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (request.url.path.endsWith('/resend')) {
+            resendCalls++;
+            return http.Response(
+              jsonEncode({'message_id': 'msg-1'}),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (request.url.path.endsWith('/verify')) {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            if (body['token'] == '123456') {
+              return http.Response(
+                jsonEncode({
+                  'access_token': token,
+                  'token_type': 'bearer',
+                  'expires_in': 3600,
+                  'refresh_token': 'ref-otp',
+                  'user': {
+                    'id': 'sb-new-1',
+                    'aud': 'authenticated',
+                    'email': body['email'],
+                    'created_at': '2026-01-01T00:00:00Z',
+                    'app_metadata': {'provider': 'email'},
+                  },
+                }),
+                200,
+                headers: {'content-type': 'application/json'},
+              );
+            }
+            return http.Response(
+              jsonEncode({
+                'error_code': 'otp_expired',
+                'msg': 'Token has expired or is invalid',
+              }),
+              403,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+
+      final service = SupabaseLoginService(client);
+      await expectLater(
+        service.signUp(
+          name: 'Existing',
+          email: 'existing@psy.edu',
+          password: 'password1',
+        ),
+        throwsA(
+          isA<LoginException>().having(
+            (e) => e.code,
+            'code',
+            'user_already_exists',
+          ),
+        ),
+      );
+
+      final needsOtp = await service.signUp(
+        name: 'Tariqul',
+        email: 'tariq@psy.edu',
+        password: 'password1',
+      );
+      expect(needsOtp, isTrue);
+      expect(service.hasSession, isFalse);
+
+      await service.resendEmailOtp(email: 'tariq@psy.edu');
+      expect(resendCalls, 1);
+
+      await expectLater(
+        service.verifyEmailOtp(email: 'tariq@psy.edu', token: '000000'),
+        throwsA(
+          isA<LoginException>().having((e) => e.code, 'code', 'otp_expired'),
+        ),
+      );
+
+      await service.verifyEmailOtp(email: 'tariq@psy.edu', token: '123456');
+      expect(service.hasSession, isTrue);
+      expect(await service.idToken(), token);
+      client.dispose();
+    });
   });
+
+  test(
+    'AuthProvider registers with email OTP and completes backend signup',
+    () async {
+      server.requireOtp = true;
+      final immediateUser = await auth.registerStudent(
+        name: 'Farhana',
+        email: 'farhana@psy.edu',
+        password: 'study123',
+        departmentId: 1,
+      );
+      expect(immediateUser, isNull);
+      expect(auth.isLoggedIn, isFalse);
+
+      final verifiedUser = await auth.verifySignupOtp(
+        request: const OtpVerificationRequest(
+          email: 'farhana@psy.edu',
+          name: 'Farhana',
+          role: UserRole.student,
+          departmentId: 1,
+        ),
+        token: '123456',
+      );
+      expect(verifiedUser.role, UserRole.student);
+      expect(verifiedUser.departmentId, 1);
+      expect(auth.isLoggedIn, isTrue);
+    },
+  );
+}
+
+class _MemoryGotrueStorage extends GotrueAsyncStorage {
+  final Map<String, String> _store = {};
+
+  @override
+  Future<String?> getItem({required String key}) async => _store[key];
+
+  @override
+  Future<void> setItem({required String key, required String value}) async {
+    _store[key] = value;
+  }
+
+  @override
+  Future<void> removeItem({required String key}) async {
+    _store.remove(key);
+  }
 }

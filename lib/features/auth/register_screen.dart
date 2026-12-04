@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/errors/app_exception.dart';
 import '../../core/routes/app_routes.dart';
+import '../../core/services/login_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_typography.dart';
@@ -37,6 +38,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool _busyGoogle = false;
   bool _submitted = false;
   String? _error;
+  bool _offerSignIn = false;
 
   bool get _anyBusy => _busyEmail || _busyGoogle;
 
@@ -49,7 +51,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   void _clearError(String _) {
-    if (_error != null) setState(() => _error = null);
+    if (_error != null || _offerSignIn) {
+      setState(() {
+        _error = null;
+        _offerSignIn = false;
+      });
+    }
   }
 
   Future<void> _authenticate({
@@ -59,14 +66,36 @@ class _RegisterScreenState extends State<RegisterScreen> {
     FocusScope.of(context).unfocus();
     setState(() {
       _error = null;
+      _offerSignIn = false;
       _busyEmail = !google;
       _busyGoogle = google;
     });
     try {
       final user = await action();
-      if (user == null || !mounted) return;
+      if (!mounted) return;
+      if (user == null) {
+        if (!google) {
+          Navigator.of(context).pushNamed(
+            AppRoutes.verifyOtp,
+            arguments: OtpVerificationRequest(
+              email: _email.text.trim(),
+              name: _name.text.trim(),
+              role: UserRole.student,
+              departmentId: _department?.id,
+            ),
+          );
+        }
+        return;
+      }
       Navigator.of(context)
           .pushNamedAndRemoveUntil(AppRoutes.homeFor(user), (_) => false);
+    } on LoginException catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.message;
+          _offerSignIn = e.code == 'user_already_exists';
+        });
+      }
     } on AppException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } catch (_) {
@@ -240,6 +269,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               key: const Key('register-error-banner'),
                               message: _error!,
                               defaultTitle: 'Registration failed',
+                              actionLabel: _offerSignIn ? 'Sign in' : null,
+                              onAction: _offerSignIn && !_anyBusy
+                                  ? _goToLogin
+                                  : null,
                             ),
                           ],
                           const SizedBox(height: AppSpacing.lg),

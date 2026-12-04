@@ -15,4 +15,13 @@ class Validators {
     if (v == null || v.isEmpty) return optional ? null : 'Password is required';
     return v.length < 6 ? 'At least 6 characters' : null;
   }
+
+  static String? otp(String? v) {
+    final code = (v ?? '').trim();
+    if (code.isEmpty) return 'OTP code is required';
+    if (!RegExp(r'^\d{6,8}$').hasMatch(code)) {
+      return 'Enter the 6 to 8 digit OTP code';
+    }
+    return null;
+  }
 }

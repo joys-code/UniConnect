@@ -12,6 +12,23 @@ abstract class LoginService {
   /// Throws [LoginException].
   Future<void> signIn(String email, String password);
 
+  /// Creates an email/password account in Supabase Auth.
+  /// Returns `true` when email OTP verification is required before sign-in,
+  /// or `false` if Supabase immediately issued an active session.
+  /// Throws [LoginException].
+  Future<bool> signUp({
+    required String name,
+    required String email,
+    required String password,
+  });
+
+  /// Verifies the email OTP code sent on sign-up and establishes a session.
+  /// Throws [LoginException].
+  Future<void> verifyEmailOtp({required String email, required String token});
+
+  /// Re-sends the sign-up verification OTP email. Throws [LoginException].
+  Future<void> resendEmailOtp({required String email});
+
   /// "Continue with Google": the Google account picker, then Supabase Auth.
   /// Returns false when the user closed the picker. Throws [LoginException].
   Future<bool> signInWithGoogle();
@@ -135,6 +152,68 @@ class SupabaseLoginService implements LoginService {
         email: email.trim(),
         password: password,
       );
+    } on AuthException catch (e) {
+      throw _friendly(e);
+    }
+  }
+
+  @override
+  Future<bool> signUp({
+    required String name,
+    required String email,
+    required String password,
+  }) async {
+    try {
+      final response = await _requireAuth.signUp(
+        email: email.trim(),
+        password: password,
+        data: {'full_name': name.trim(), 'name': name.trim()},
+      );
+      final identities = response.user?.identities;
+      // Supabase returns an obfuscated 200 user with empty identities when
+      // email confirmation is on and the email is already registered.
+      if (response.session == null &&
+          response.user != null &&
+          identities != null &&
+          identities.isEmpty) {
+        throw const LoginException(
+          'user_already_exists',
+          'This email is already registered. Sign in instead.',
+        );
+      }
+      return response.session == null;
+    } on AuthException catch (e) {
+      throw _friendly(e);
+    }
+  }
+
+  @override
+  Future<void> verifyEmailOtp({
+    required String email,
+    required String token,
+  }) async {
+    final auth = _requireAuth;
+    try {
+      final response = await auth.verifyOTP(
+        email: email.trim(),
+        token: token.trim(),
+        type: OtpType.signup,
+      );
+      if (response.session == null && auth.currentSession == null) {
+        throw const LoginException(
+          'otp_failed',
+          'Verification did not complete. Please try again.',
+        );
+      }
+    } on AuthException catch (e) {
+      throw _friendly(e);
+    }
+  }
+
+  @override
+  Future<void> resendEmailOtp({required String email}) async {
+    try {
+      await _requireAuth.resend(type: OtpType.signup, email: email.trim());
     } on AuthException catch (e) {
       throw _friendly(e);
     }
@@ -286,6 +365,10 @@ class SupabaseLoginService implements LoginService {
       } else if (lower.contains('provider is not enabled') ||
           lower.contains('unsupported provider')) {
         code = 'provider_disabled';
+      } else if (lower.contains('token has expired') ||
+          (lower.contains('otp') && lower.contains('expired')) ||
+          (lower.contains('token') && lower.contains('invalid'))) {
+        code = 'otp_expired';
       } else if (e.statusCode == '429') {
         code = 'over_request_rate_limit';
       } else {
@@ -298,7 +381,12 @@ class SupabaseLoginService implements LoginService {
       'invalid_grant' ||
       'user_not_found' => 'Wrong email or password.',
       'email_not_confirmed' =>
-        'Please verify your email address before signing in.',
+        'Please verify your email address with the OTP code before signing in.',
+      'otp_expired' => 'That OTP code is invalid or has expired. Check the code or request a new one.',
+      'otp_disabled' =>
+        'Email OTP verification is turned off in Supabase Auth settings.',
+      'user_already_exists' ||
+      'email_exists' => 'This email is already registered. Sign in instead.',
       'email_provider_disabled' || 'provider_disabled' || 'signup_disabled' =>
         'This login method is turned off in Supabase Auth. '
             'Ask the admin to turn it on in the Supabase dashboard.',

@@ -13,6 +13,7 @@ class _Account {
   final Map<String, dynamic> user;
   String password;
   bool active = true;
+  bool emailConfirmed = true;
 }
 
 /// A tiny stand-in for the Node backend plus Supabase Auth ([login]):
@@ -74,6 +75,12 @@ class FakeBackend {
 
   /// No admin yet (first-time setup).
   bool needsSetup = false;
+
+  /// Simulates Supabase email OTP confirmation when `true`.
+  bool requireOtp = false;
+  String validOtp = '123456';
+  int otpResends = 0;
+
   int _next = 0;
   final extraExams = <Map<String, dynamic>>[];
 
@@ -431,9 +438,23 @@ class FakeBackend {
       return _error(401, 'Your access is disabled. Please contact the admin.');
     }
 
-    if (req.method == 'POST' && path == '/auth/google') {
+    if (req.method == 'POST' &&
+        (path == '/auth/google' || path == '/auth/complete-signup')) {
+      if (body['name'] is String &&
+          (body['name'] as String).trim().isNotEmpty) {
+        acc.user['name'] = (body['name'] as String).trim();
+      }
+      if (body.containsKey('departmentId')) {
+        acc.user['departmentId'] = body['departmentId'];
+        acc.user['department'] = body['departmentId'] == null
+            ? null
+            : departments
+                  .where((d) => d['id'] == body['departmentId'])
+                  .firstOrNull;
+      }
       if (body['role'] == 'admin' && needsSetup) {
         acc.user['role'] = 'admin';
+        acc.user['isSuper'] = true;
         needsSetup = false;
       }
       return _json({'user': acc.user});
@@ -1372,11 +1393,70 @@ class FakeLogin implements LoginService {
         'Wrong email or password.',
       );
     }
+    if (!acc.emailConfirmed) {
+      throw const LoginException(
+        'email_not_confirmed',
+        'Please verify your email address with the OTP code before signing in.',
+      );
+    }
     if (!acc.active) {
       throw const LoginException('user_banned', 'Your access is disabled.');
     }
     token = 'sb-${_server._next++}';
     _server._tokens[token!] = acc.user['email'] as String;
+  }
+
+  @override
+  Future<bool> signUp({
+    required String name,
+    required String email,
+    required String password,
+  }) async {
+    final normalized = email.trim().toLowerCase();
+    final existing = _server._accounts[normalized];
+    if (existing != null && existing.emailConfirmed) {
+      throw const LoginException(
+        'user_already_exists',
+        'This email is already registered. Sign in instead.',
+      );
+    }
+    _server._accounts[normalized] = _Account({
+      'id': 'usr-r${_server._next}',
+      'name': name.trim(),
+      'email': normalized,
+      'role': 'student',
+      'isActive': true,
+      'teacherId': null,
+      'departmentId': null,
+      'department': null,
+    }, password)..emailConfirmed = !_server.requireOtp;
+    if (_server.requireOtp) return true;
+    token = 'sb-${_server._next++}';
+    _server._tokens[token!] = normalized;
+    return false;
+  }
+
+  @override
+  Future<void> verifyEmailOtp({
+    required String email,
+    required String token,
+  }) async {
+    final normalized = email.trim().toLowerCase();
+    final acc = _server._accounts[normalized];
+    if (acc == null || token.trim() != _server.validOtp) {
+      throw const LoginException(
+        'otp_expired',
+        'That OTP code is invalid or has expired. Check the code or request a new one.',
+      );
+    }
+    acc.emailConfirmed = true;
+    this.token = 'sb-${_server._next++}';
+    _server._tokens[this.token!] = normalized;
+  }
+
+  @override
+  Future<void> resendEmailOtp({required String email}) async {
+    _server.otpResends++;
   }
 
   @override

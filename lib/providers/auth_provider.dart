@@ -12,6 +12,24 @@ import '../data/models/department.dart';
 import '../data/models/user_role.dart';
 import '../data/services/edutrack_api.dart';
 
+/// Pending account details carried from sign-up or unverified sign-in into
+/// [OtpVerificationScreen].
+class OtpVerificationRequest {
+  const OtpVerificationRequest({
+    required this.email,
+    this.name,
+    this.role,
+    this.departmentId,
+    this.isInitialSetup = false,
+  });
+
+  final String email;
+  final String? name;
+  final UserRole? role;
+  final int? departmentId;
+  final bool isInitialSetup;
+}
+
 /// Who is logged in. The login itself is Supabase Auth
 /// ([LoginService]); the EduTrack server gives the role and department.
 /// Logs the user out as soon as the server says the login is no longer
@@ -280,38 +298,92 @@ class AuthProvider extends ChangeNotifier {
     return user;
   }
 
-  Future<AppUser> registerStudent({
+  /// Creates a Supabase Auth student account. Returns `null` when Supabase sent
+  /// an email OTP (the caller should navigate to OTP verification), or the
+  /// signed-in [AppUser] if auto-confirmed without OTP.
+  Future<AppUser?> registerStudent({
     required String name,
     required String email,
     required String password,
     int? departmentId,
   }) async {
-    await api.registerStudent(
+    final needsOtp = await login.signUp(
       name: name,
       email: email,
       password: password,
+    );
+    if (needsOtp) return null;
+    return _finishVerifiedSignup(
+      role: UserRole.student,
+      name: name,
       departmentId: departmentId,
     );
-    await login.signIn(email, password);
-    return _openSession(role: UserRole.student, departmentId: departmentId);
   }
 
-  /// First-time setup: creates the university's main admin and logs in.
-  Future<void> createFirstAdmin({
+  /// First-time setup: creates the university's main admin. Returns `false`
+  /// when Supabase sent an email OTP (navigate to OTP verification), or `true`
+  /// when completed immediately.
+  Future<bool> createFirstAdmin({
     required String name,
     required String email,
     required String password,
     required int departmentId,
   }) async {
-    await api.setupAdmin(
+    final needsOtp = await login.signUp(
       name: name,
       email: email,
       password: password,
-      departmentId: departmentId,
     );
-    await login.signIn(email, password);
-    await _openSession(role: UserRole.admin, departmentId: departmentId);
-    await refreshStatus();
+    if (needsOtp) return false;
+    await _finishVerifiedSignup(
+      role: UserRole.admin,
+      name: name,
+      departmentId: departmentId,
+      refreshSetupState: true,
+    );
+    return true;
+  }
+
+  /// Verifies the email OTP code, ensures the backend EduTrack account exists,
+  /// and opens the signed-in session.
+  Future<AppUser> verifySignupOtp({
+    required OtpVerificationRequest request,
+    required String token,
+  }) async {
+    await login.verifyEmailOtp(email: request.email, token: token);
+    return _finishVerifiedSignup(
+      role: request.role,
+      name: request.name,
+      departmentId: request.departmentId,
+      refreshSetupState: request.isInitialSetup || _needsSetup,
+    );
+  }
+
+  /// Re-sends the sign-up confirmation OTP to [email].
+  Future<void> resendSignupOtp(String email) =>
+      login.resendEmailOtp(email: email);
+
+  Future<AppUser> _finishVerifiedSignup({
+    required UserRole? role,
+    String? name,
+    int? departmentId,
+    bool refreshSetupState = false,
+  }) async {
+    client.tokenProvider = login.idToken;
+    try {
+      await api.completeSignup(
+        role: role ?? UserRole.student,
+        name: name,
+        departmentId: departmentId,
+      );
+    } catch (_) {
+      client.tokenProvider = null;
+      await login.signOut();
+      rethrow;
+    }
+    final user = await _openSession(role: role, departmentId: departmentId);
+    if (refreshSetupState) await refreshStatus();
+    return user;
   }
 
   /// Through Supabase Auth: checks the current password first.

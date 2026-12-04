@@ -29,6 +29,8 @@ const MESSAGES = {
     'This login provider is disabled in Supabase Dashboard -> Authentication -> Providers.',
   weak_password: 'Password must be at least 6 characters.',
   over_request_rate_limit: 'Too many requests to Supabase Auth. Wait a moment and try again.',
+  over_email_send_rate_limit: 'Too many verification emails sent. Please wait a minute and try again.',
+  otp_expired: 'Verification code is invalid or expired.',
   user_banned: 'This login is disabled.',
 };
 
@@ -239,7 +241,7 @@ function createSupabaseAuth(
       apikey: key,
       'Content-Type': 'application/json',
     };
-    if (useAdmin) {
+    if (useAdmin && String(serviceRoleKey).split('.').length === 3) {
       headers.Authorization = `Bearer ${serviceRoleKey}`;
     }
     let res;

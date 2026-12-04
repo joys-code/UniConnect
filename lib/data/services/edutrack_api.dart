@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../../core/errors/app_exception.dart';
 import '../../core/services/api_client.dart';
 import '../models/app_user.dart';
 import '../models/department.dart';
@@ -113,6 +114,27 @@ class EduTrackApi {
       'departmentId': ?departmentId,
     }),
   );
+
+  /// Finishes creating the EduTrack Postgres user after verified client auth
+  /// (Email OTP confirmation or social sign-in). Falls back to `/auth/google`
+  /// for compatibility with older backend deployments.
+  Future<AppUser> completeSignup({
+    required UserRole role,
+    String? name,
+    int? departmentId,
+  }) async {
+    final body = <String, dynamic>{
+      'role': role.name,
+      if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+      'departmentId': ?departmentId,
+    };
+    try {
+      return _userOf(await client.post('/auth/complete-signup', body));
+    } on ApiException catch (e) {
+      if (e.statusCode != 404) rethrow;
+      return _userOf(await client.post('/auth/google', body));
+    }
+  }
 
   /// Moves an account made before Supabase Auth (same password).
   Future<void> migrate(String email, String password) => client.post(

@@ -1,7 +1,7 @@
 const express = require('express');
 const { checkPassword, authenticate, verifyLogin, linkByEmail, accounts, ROLES, NO_ACCOUNT } = require('../auth');
 const { tx } = require('../db');
-const { newId } = require('../model');
+const { newId, dhakaYear, nowIso } = require('../model');
 const { bad, conflict, HttpError } = require('../errors');
 const {
   toUser, toDepartment, str, isEmail, requireFields, parseSemester, parseSession,
@@ -190,14 +190,15 @@ module.exports = function authRoutes(db, config) {
     res.json(userOut(user));
   });
 
-  // "Continue with Google": the app has already signed in to Supabase Auth with
-  // Google. Body: { role: 'student' | 'admin', departmentId }.
-  // If this Google login has no EduTrack account yet:
-  //  - student → a student account in the chosen department;
-  //  - admin   → only while EduTrack has no admin at all (first-time
-  //              setup, like POST /setup): the university's main admin.
-  // Teachers and later admins are never made here (the admin adds them).
-  r.post('/google', verifyLogin(config.auth), (req, res) => {
+  // Finishes account setup after a verified client Supabase Auth flow
+  // ("Continue with Google" or Email OTP sign-up verification).
+  // Body: { role: 'student' | 'admin', departmentId, name }.
+  // If this Supabase user has no EduTrack account yet:
+  //  - student → a student account in the optional chosen department;
+  //  - admin   → only while EduTrack has no admin at all (first-time setup):
+  //              the university's main admin.
+  // Teachers and later admins are never created here.
+  const completeVerifiedSignup = (req, res) => {
     const claims = req.claims;
     const linked = db.prepare('SELECT * FROM users WHERE auth_uid = ?').get(claims.uid)
       ?? linkByEmail(db, claims);
@@ -205,7 +206,7 @@ module.exports = function authRoutes(db, config) {
     const role = str(req.body.role) || 'student';
     if (role !== 'student' && role !== 'admin') throw new HttpError(401, NO_ACCOUNT);
     if (role === 'admin' && anyAdmin()) throw new HttpError(401, NO_ACCOUNT);
-    if (!claims.email) throw bad('This Google account has no email address.');
+    if (!claims.email) throw bad('This account has no email address.');
     if (byEmail.get(claims.email)) {
       throw conflict('This email is already registered. Log in with your email and password.');
     }
@@ -213,16 +214,32 @@ module.exports = function authRoutes(db, config) {
     const dept = role === 'student' && !hasDepartment(req.body) ? null : findDepartment(req.body);
     const id = newId('usr');
     const name = str(req.body.name) || str(claims.name) || claims.email.split('@')[0];
+    const studentId = role === 'student'
+      ? `STU-${dhakaYear()}-${newId('').slice(-6).toUpperCase()}`
+      : null;
     tx(db, () => {
       // Checked again inside the transaction: two first-time setups at once.
       if (role === 'admin' && anyAdmin()) throw new HttpError(401, NO_ACCOUNT);
       db.prepare(
-        `INSERT INTO users (id, department_id, name, email, password_hash, role, is_active, is_super, auth_uid)
-         VALUES (?, ?, ?, ?, '', ?, 1, ?, ?)`,
-      ).run(id, dept?.id ?? null, name, claims.email, role, role === 'admin' ? 1 : 0, claims.uid);
+        `INSERT INTO users (id, department_id, name, email, password_hash, role, is_active, is_super, auth_uid, student_id, created_at)
+         VALUES (?, ?, ?, ?, '', ?, 1, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        dept?.id ?? null,
+        name,
+        claims.email,
+        role,
+        role === 'admin' ? 1 : 0,
+        claims.uid,
+        studentId,
+        nowIso(),
+      );
     });
     res.status(201).json(userOut(byId.get(id)));
-  });
+  };
+
+  r.post('/google', verifyLogin(config.auth), completeVerifiedSignup);
+  r.post('/complete-signup', verifyLogin(config.auth), completeVerifiedSignup);
 
   r.get('/me', authenticate(db, config.auth), (req, res) => {
     res.json(toUser(req.user, getDept.get(req.user.department_id)));

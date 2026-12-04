@@ -187,10 +187,14 @@ class AuthErrorBanner extends StatelessWidget {
     super.key,
     required this.message,
     required this.defaultTitle,
+    this.actionLabel,
+    this.onAction,
   });
 
   final String message;
   final String defaultTitle;
+  final String? actionLabel;
+  final VoidCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
@@ -200,6 +204,8 @@ class AuthErrorBanner extends StatelessWidget {
       icon: offline ? Icons.wifi_off_rounded : null,
       title: offline ? "You're offline" : defaultTitle,
       message: message,
+      actionLabel: offline ? null : actionLabel,
+      onAction: offline ? null : onAction,
     );
   }
 }
