@@ -236,10 +236,17 @@ class SupabaseLoginService implements LoginService {
       account = await google.authenticate();
     } on GoogleSignInException catch (e) {
       if (e.code == GoogleSignInExceptionCode.canceled) return false;
+      final detail = (e.description ?? '').trim();
+      final hint =
+          e.code == GoogleSignInExceptionCode.providerConfigurationError ||
+              e.code == GoogleSignInExceptionCode.clientConfigurationError
+          ? 'Verify Google OAuth setup (Web Client ID and Android SHA-1 for com.edutrack.app).'
+          : detail.isNotEmpty
+          ? detail
+          : 'Check the internet connection and try again.';
       throw LoginException(
         'google-${e.code.name}',
-        'Google login failed (${e.code.name}). '
-            'Check the internet connection and try again.',
+        'Google login failed (${e.code.name}): $hint',
       );
     }
     final idToken = account.authentication.idToken;
