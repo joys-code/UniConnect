@@ -42,7 +42,15 @@ function deriveSupabaseUrl(databaseUrl) {
 }
 
 function normalizeUrl(url) {
-  return String(url ?? '').trim().replace(/\/+$/, '');
+  const trimmed = String(url ?? '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol && parsed.host) return parsed.origin;
+  } catch {
+    // Fall back to trimmed value if not a full URL.
+  }
+  return trimmed;
 }
 
 function isSupabaseEmailExists(status, code, msg) {

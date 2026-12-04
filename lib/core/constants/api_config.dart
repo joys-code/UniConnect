@@ -11,7 +11,7 @@ class ApiConfig {
 
   /// An empty `API_URL=` in .env also falls back to the live server.
   static const String defaultBaseUrl = _apiUrlFromEnv == ''
-      ? 'https://student-management-sg9w.onrender.com/api'
+      ? 'https://uniconnect-xvfn.onrender.com/api'
       : _apiUrlFromEnv;
 
   /// Sent as "X-API-Key" when the backend has API_KEY set.

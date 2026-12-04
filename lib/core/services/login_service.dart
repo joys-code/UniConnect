@@ -52,6 +52,8 @@ class SupabaseConfig {
   SupabaseConfig._();
 
   static const _defaultUrl = 'https://rpsokyjltxzqguthkbnd.supabase.co';
+  static const _defaultPublishableKey =
+      'sb_publishable_JzftwG5kmtQNcpmEJWZj-Q_-v0_k30o';
   static const _url = String.fromEnvironment('SUPABASE_URL');
   static const _publishableKey = String.fromEnvironment(
     'SUPABASE_PUBLISHABLE_KEY',
@@ -60,10 +62,19 @@ class SupabaseConfig {
   static const _legacyKey = String.fromEnvironment('SUPABASE_KEY');
   static const _webClientId = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
 
-  static String get url {
-    final value = _or(_url, _defaultUrl);
-    return value.endsWith('/') ? value.substring(0, value.length - 1) : value;
+  /// Strips accidental suffixes such as `/rest/v1` or `/auth/v1` so users who
+  /// paste the Supabase Data API URL still connect cleanly to Supabase Auth.
+  static String normalizeUrl(String raw) {
+    final trimmed = raw.trim().replaceFirst(RegExp(r'/+$'), '');
+    if (trimmed.isEmpty) return '';
+    final uri = Uri.tryParse(trimmed);
+    if (uri != null && uri.hasScheme && uri.host.isNotEmpty) {
+      return '${uri.scheme}://${uri.authority}';
+    }
+    return trimmed;
   }
+
+  static String get url => normalizeUrl(_or(_url, _defaultUrl));
 
   /// Supabase publishable / anon key (safe for client apps).
   static String get publishableKey {
@@ -71,7 +82,7 @@ class SupabaseConfig {
       final trimmed = candidate.trim();
       if (trimmed.isNotEmpty) return trimmed;
     }
-    return '';
+    return _defaultPublishableKey;
   }
 
   static bool get isConfigured => url.isNotEmpty && publishableKey.isNotEmpty;
@@ -272,6 +283,9 @@ class SupabaseLoginService implements LoginService {
         code = 'user_not_found';
       } else if (lower.contains('banned')) {
         code = 'user_banned';
+      } else if (lower.contains('provider is not enabled') ||
+          lower.contains('unsupported provider')) {
+        code = 'provider_disabled';
       } else if (e.statusCode == '429') {
         code = 'over_request_rate_limit';
       } else {

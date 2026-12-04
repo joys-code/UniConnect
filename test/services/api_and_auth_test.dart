@@ -469,6 +469,12 @@ void main() {
 
     test('fails gracefully when Supabase is not initialized', () async {
       expect(SupabaseConfig.url, 'https://rpsokyjltxzqguthkbnd.supabase.co');
+      expect(
+        SupabaseConfig.normalizeUrl(
+          'https://rpsokyjltxzqguthkbnd.supabase.co/rest/v1/',
+        ),
+        'https://rpsokyjltxzqguthkbnd.supabase.co',
+      );
       final service = SupabaseLoginService();
       expect(service.hasSession, isFalse);
       expect(await service.idToken(), isNull);

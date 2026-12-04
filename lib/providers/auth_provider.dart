@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../core/constants/api_config.dart';
 import '../core/errors/app_exception.dart';
 import '../core/services/api_client.dart';
 import '../core/services/key_value_store.dart';
@@ -189,6 +190,11 @@ class AuthProvider extends ChangeNotifier {
     } on NetworkException catch (e) {
       _serverError = e.message;
       _isOffline = true;
+      return false;
+    } on ApiException catch (e) {
+      _serverError = e.statusCode == 401 && ApiConfig.apiKey.isEmpty
+          ? '${e.message} Run/build with --dart-define-from-file=.env.'
+          : e.message;
       return false;
     } on AppException catch (e) {
       _serverError = e.message;

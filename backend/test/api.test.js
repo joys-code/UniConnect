@@ -946,7 +946,7 @@ test('supabase_auth derives project URL and verifies ES256 JWKS and HS256 JWTs',
   const supabaseUrl = 'https://rpsokyjltxzqguthkbnd.supabase.co';
 
   const verifier = createSupabaseAuth(
-    { url: supabaseUrl, anonKey: 'anon-key', jwtSecret: 'hs-secret-key' },
+    { url: `${supabaseUrl}/rest/v1/`, anonKey: 'anon-key', jwtSecret: 'hs-secret-key' },
     {
       fetchImpl: async (reqUrl) => {
         if (reqUrl === `${supabaseUrl}/auth/v1/.well-known/jwks.json`) {
