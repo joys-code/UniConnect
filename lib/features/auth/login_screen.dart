@@ -80,7 +80,11 @@ class _LoginScreenState extends State<LoginScreen> {
     if (!mounted) return;
     await Navigator.of(context).pushNamed(
       AppRoutes.verifyOtp,
-      arguments: OtpVerificationRequest(email: email, role: widget.role),
+      arguments: OtpVerificationRequest(
+        email: email,
+        password: _password.text.isEmpty ? null : _password.text,
+        role: widget.role,
+      ),
     );
   }
 

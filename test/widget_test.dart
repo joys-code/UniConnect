@@ -1648,6 +1648,70 @@ void main() {
       await tester.tap(find.byKey(const Key('otp-verify-submit')));
       await tester.pumpAndSettle();
       expect(find.byType(StudentHome), findsOneWidget);
+
+      // 3. Confirmation-link flow: user clicks confirmation link instead of
+      //    entering OTP code on OtpVerificationScreen -> StudentHome.
+      final server3 = FakeBackend()..requireOtp = true;
+      await _bootApp(tester, server3);
+
+      await _reveal(tester, find.byKey(const Key('login-register-link')));
+      await tester.tap(find.byKey(const Key('login-register-link')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('register-name')),
+        'Link User',
+      );
+      await tester.enterText(
+        find.byKey(const Key('register-email')),
+        'linkuser@psy.edu',
+      );
+      await tester.enterText(
+        find.byKey(const Key('register-password')),
+        'study123',
+      );
+      await tester.enterText(
+        find.byKey(const Key('register-confirm')),
+        'study123',
+      );
+      await _reveal(tester, find.byKey(const Key('register-submit')));
+      await tester.tap(find.byKey(const Key('register-submit')));
+      await tester.pumpAndSettle();
+      expect(find.byType(OtpVerificationScreen), findsOneWidget);
+
+      await _reveal(tester, find.byKey(const Key('otp-check-link-button')));
+      await tester.tap(find.byKey(const Key('otp-check-link-button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('otp-error-banner')), findsOneWidget);
+
+      server3.confirmEmailByLink('linkuser@psy.edu');
+      await _reveal(tester, find.byKey(const Key('otp-check-link-button')));
+      await tester.tap(find.byKey(const Key('otp-check-link-button')));
+      await tester.pumpAndSettle();
+      expect(find.byType(StudentHome), findsOneWidget);
+
+      // 4. Account confirmed via email link signing in from LoginScreen without
+      //    entering OTP auto-completes backend signup -> StudentHome.
+      final server4 = FakeBackend()..requireOtp = true;
+      await server4.login.signUp(
+        name: 'Joy',
+        email: 'joy@psy.edu',
+        password: 'study123',
+      );
+      server4.confirmEmailByLink('joy@psy.edu');
+      await _bootApp(tester, server4);
+      await tester.enterText(
+        find.byKey(const Key('login-email')),
+        'joy@psy.edu',
+      );
+      await tester.enterText(
+        find.byKey(const Key('login-password')),
+        'study123',
+      );
+      await _reveal(tester, find.byKey(const Key('login-submit')));
+      await tester.tap(find.byKey(const Key('login-submit')));
+      await tester.pumpAndSettle();
+      expect(find.byType(StudentHome), findsOneWidget);
     },
   );
 }

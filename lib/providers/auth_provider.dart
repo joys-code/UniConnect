@@ -17,6 +17,7 @@ import '../data/services/edutrack_api.dart';
 class OtpVerificationRequest {
   const OtpVerificationRequest({
     required this.email,
+    this.password,
     this.name,
     this.role,
     this.departmentId,
@@ -24,6 +25,7 @@ class OtpVerificationRequest {
   });
 
   final String email;
+  final String? password;
   final String? name;
   final UserRole? role;
   final int? departmentId;
@@ -244,10 +246,44 @@ class AuthProvider extends ChangeNotifier {
     }
     // Without a role the account's own department is used, so nothing
     // has to be chosen before logging in.
-    return _openSession(
-      role: role,
-      departmentId: role == null ? null : _selected?.id,
-    );
+    try {
+      return await _openSession(
+        role: role,
+        departmentId: role == null ? null : _selected?.id,
+        signOutOnFailure: false,
+      );
+    } on ApiException catch (e) {
+      // If the user confirmed their email via Supabase's clickable email link
+      // instead of typing the OTP in-app, their Supabase session is verified
+      // even though `public.users` has no EduTrack row yet. Auto-complete the
+      // backend signup once before rejecting.
+      final missingAccount =
+          e.statusCode == 401 &&
+          e.message.toLowerCase().contains('no edutrack account');
+      final canAutoProvision =
+          role == null ||
+          role == UserRole.student ||
+          (role == UserRole.admin && _needsSetup);
+      if (missingAccount && canAutoProvision && login.isCurrentUserConfirmed) {
+        final targetRole = role ?? UserRole.student;
+        final deptId = targetRole == UserRole.student
+            ? _selected?.id
+            : (_selected ?? _departments.firstOrNull)?.id;
+        return _finishVerifiedSignup(
+          role: targetRole,
+          name: login.currentUserName,
+          departmentId: deptId,
+          refreshSetupState: targetRole == UserRole.admin && _needsSetup,
+        );
+      }
+      client.tokenProvider = null;
+      await login.signOut();
+      rethrow;
+    } catch (_) {
+      client.tokenProvider = null;
+      await login.signOut();
+      rethrow;
+    }
   }
 
   /// "Continue with Google". Returns null when the user closed the Google
@@ -359,6 +395,29 @@ class AuthProvider extends ChangeNotifier {
     );
   }
 
+  /// Finishes signup when the user verified their email by clicking Supabase's
+  /// confirmation link instead of entering an OTP code in-app.
+  Future<AppUser> completeVerifiedLinkSignup({
+    required OtpVerificationRequest request,
+  }) async {
+    if (!login.hasSession || !login.isCurrentUserConfirmed) {
+      final password = request.password;
+      if (password == null || password.isEmpty) {
+        throw const LoginException(
+          'email_not_confirmed',
+          'After clicking the confirmation link, go back and sign in with your email and password.',
+        );
+      }
+      await login.signIn(request.email, password);
+    }
+    return _finishVerifiedSignup(
+      role: request.role,
+      name: request.name ?? login.currentUserName,
+      departmentId: request.departmentId,
+      refreshSetupState: request.isInitialSetup || _needsSetup,
+    );
+  }
+
   /// Re-sends the sign-up confirmation OTP to [email].
   Future<void> resendSignupOtp(String email) =>
       login.resendEmailOtp(email: email);
@@ -440,8 +499,12 @@ class AuthProvider extends ChangeNotifier {
   }
 
   /// After Supabase Auth sign-in: the server confirms role + department.
-  /// If it refuses, the Supabase session is ended again.
-  Future<AppUser> _openSession({UserRole? role, int? departmentId}) async {
+  /// If it refuses and [signOutOnFailure] is true, the Supabase session is ended again.
+  Future<AppUser> _openSession({
+    UserRole? role,
+    int? departmentId,
+    bool signOutOnFailure = true,
+  }) async {
     final provider = login.idToken;
     client.tokenProvider = provider;
     final AppUser user;
@@ -454,10 +517,12 @@ class AuthProvider extends ChangeNotifier {
         );
       }
     } catch (_) {
-      if (identical(client.tokenProvider, provider)) {
-        client.tokenProvider = null;
+      if (signOutOnFailure) {
+        if (identical(client.tokenProvider, provider)) {
+          client.tokenProvider = null;
+        }
+        await login.signOut();
       }
-      await login.signOut();
       rethrow;
     }
     _isOffline = false;

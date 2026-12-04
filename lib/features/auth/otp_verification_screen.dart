@@ -38,13 +38,14 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
 
   bool _busyVerify = false;
   bool _busyResend = false;
+  bool _busyLink = false;
   bool _submitted = false;
   String? _error;
   String? _info;
   int _cooldown = 0;
   Timer? _timer;
 
-  bool get _anyBusy => _busyVerify || _busyResend;
+  bool get _anyBusy => _busyVerify || _busyResend || _busyLink;
 
   @override
   void initState() {
@@ -139,6 +140,35 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
     }
   }
 
+  Future<void> _checkConfirmedLink() async {
+    if (_anyBusy) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _error = null;
+      _info = null;
+      _busyLink = true;
+    });
+    try {
+      final user = await context
+          .read<AuthProvider>()
+          .completeVerifiedLinkSignup(request: widget.request);
+      if (!mounted) return;
+      Navigator.of(context)
+          .pushNamedAndRemoveUntil(AppRoutes.homeFor(user), (_) => false);
+    } on AppException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'Could not verify confirmation status yet. Please try again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busyLink = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = AppColors.of(context);
@@ -160,10 +190,10 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   AuthFormHeader(
-                    title: 'Enter OTP code',
+                    title: 'Verify your email',
                     subtitle:
-                        'We sent a verification code to ${widget.request.email}. '
-                        'Check your inbox or spam folder.',
+                        'We sent a verification email to ${widget.request.email}. '
+                        'Enter the OTP code below, or click the confirmation link in your email.',
                   ),
                   if (_info != null) ...[
                     AppBanner.primary(
@@ -218,6 +248,16 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
                             isLoading: _busyVerify,
                             onPressed: _anyBusy ? null : _verify,
                           ),
+                          if (widget.request.password != null &&
+                              widget.request.password!.isNotEmpty) ...[
+                            const SizedBox(height: AppSpacing.md),
+                            AppSecondaryButton(
+                              key: const Key('otp-check-link-button'),
+                              label: 'Confirmed via email link? Continue',
+                              isLoading: _busyLink,
+                              onPressed: _anyBusy ? null : _checkConfirmedLink,
+                            ),
+                          ],
                           const SizedBox(height: AppSpacing.md),
                           AppSecondaryButton(
                             key: const Key('otp-resend-button'),

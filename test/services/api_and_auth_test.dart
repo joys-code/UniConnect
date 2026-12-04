@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -690,7 +691,141 @@ void main() {
       expect(await service.idToken(), token);
       client.dispose();
     });
+
+    test('falls back to browser OAuth on native failure and stays canceled when user cancels', () async {
+      final client = GoTrueClient(
+        url: 'https://rpsokyjltxzqguthkbnd.supabase.co/auth/v1',
+        autoRefreshToken: false,
+        asyncStorage: _MemoryGotrueStorage(),
+        httpClient: MockClient((_) async => http.Response('{}', 200)),
+      );
+      var fallbackCalls = 0;
+      final fallbackService = SupabaseLoginService.test(
+        auth: client,
+        nativeGoogleIdToken: () async => throw const GoogleSignInException(
+          code: GoogleSignInExceptionCode.unknownError,
+          description: 'No credential available',
+        ),
+        oauthFallback: (_) async {
+          fallbackCalls++;
+          return true;
+        },
+      );
+      expect(await fallbackService.signInWithGoogle(), isTrue);
+      expect(fallbackCalls, 1);
+
+      var canceledFallbackCalls = 0;
+      final canceledService = SupabaseLoginService.test(
+        auth: client,
+        nativeGoogleIdToken: () async => throw const GoogleSignInException(
+          code: GoogleSignInExceptionCode.canceled,
+        ),
+        oauthFallback: (_) async {
+          canceledFallbackCalls++;
+          return true;
+        },
+      );
+      expect(await canceledService.signInWithGoogle(), isFalse);
+      expect(canceledFallbackCalls, 0);
+      client.dispose();
+    });
+
+    test(
+      'falls back to browser OAuth on native failure and stays canceled when user cancels',
+      () async {
+        final client = GoTrueClient(
+          url: 'https://rpsokyjltxzqguthkbnd.supabase.co/auth/v1',
+          autoRefreshToken: false,
+          asyncStorage: _MemoryGotrueStorage(),
+          httpClient: MockClient((_) async => http.Response('{}', 200)),
+        );
+        var fallbackCalls = 0;
+        final fallbackService = SupabaseLoginService.test(
+          auth: client,
+          nativeGoogleIdToken: () async => throw const GoogleSignInException(
+            code: GoogleSignInExceptionCode.unknownError,
+            description: 'No credential available',
+          ),
+          oauthFallback: (_) async {
+            fallbackCalls++;
+            return true;
+          },
+        );
+        expect(await fallbackService.signInWithGoogle(), isTrue);
+        expect(fallbackCalls, 1);
+
+        var canceledFallbackCalls = 0;
+        final canceledService = SupabaseLoginService.test(
+          auth: client,
+          nativeGoogleIdToken: () async => throw const GoogleSignInException(
+            code: GoogleSignInExceptionCode.canceled,
+          ),
+          oauthFallback: (_) async {
+            canceledFallbackCalls++;
+            return true;
+          },
+        );
+        expect(await canceledService.signInWithGoogle(), isFalse);
+        expect(canceledFallbackCalls, 0);
+        client.dispose();
+      },
+    );
   });
+
+  test('AuthProvider auto-completes student account when email was confirmed by link', () async {
+    server.requireOtp = true;
+    await auth.refreshStatus();
+    final immediate = await auth.registerStudent(
+      name: 'Joy',
+      email: 'joy@psy.edu',
+      password: 'study123',
+      departmentId: 1,
+    );
+    expect(immediate, isNull);
+    server.confirmEmailByLink('joy@psy.edu');
+
+    final user = await auth.signIn(email: 'joy@psy.edu', password: 'study123');
+    expect(user.role, UserRole.student);
+    expect(user.name, 'Joy');
+    expect(auth.isLoggedIn, isTrue);
+    expect(
+      server.requests.map((r) => r.url.path),
+      containsAllInOrder([
+        '/api/auth/session',
+        '/api/auth/complete-signup',
+        '/api/auth/session',
+      ]),
+    );
+  });
+
+  test(
+    'AuthProvider auto-completes student account when email was confirmed by link',
+    () async {
+      server.requireOtp = true;
+      await auth.refreshStatus();
+      final immediate = await auth.registerStudent(
+        name: 'Joy',
+        email: 'joy@psy.edu',
+        password: 'study123',
+        departmentId: 1,
+      );
+      expect(immediate, isNull);
+      server.confirmEmailByLink('joy@psy.edu');
+
+      final user = await auth.signIn(email: 'joy@psy.edu', password: 'study123');
+      expect(user.role, UserRole.student);
+      expect(user.name, 'Joy');
+      expect(auth.isLoggedIn, isTrue);
+      expect(
+        server.requests.map((r) => r.url.path),
+        containsAllInOrder([
+          '/api/auth/session',
+          '/api/auth/complete-signup',
+          '/api/auth/session',
+        ]),
+      );
+    },
+  );
 
   test(
     'AuthProvider registers with email OTP and completes backend signup',

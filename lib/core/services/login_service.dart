@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -8,6 +11,12 @@ import '../errors/app_exception.dart';
 abstract class LoginService {
   /// True when a login is saved on this phone.
   bool get hasSession;
+
+  /// True when the active auth user has confirmed their email address.
+  bool get isCurrentUserConfirmed => false;
+
+  /// Display name stored in the active auth profile, if any.
+  String? get currentUserName => null;
 
   /// Throws [LoginException].
   Future<void> signIn(String email, String password);
@@ -111,14 +120,32 @@ class SupabaseConfig {
     '328739659198-6abe00aesep3tbkc6r7gb0j6fcg6hovg.apps.googleusercontent.com',
   );
 
+  /// Deep-link callback URI registered in AndroidManifest and Supabase
+  /// Authentication -> URL Configuration -> Redirect URLs.
+  static const oauthRedirectUrl = 'com.edutrack.app://login-callback';
+
   static String _or(String value, String fallback) =>
       value.trim().isEmpty ? fallback : value.trim();
 }
 
 class SupabaseLoginService implements LoginService {
-  SupabaseLoginService([GoTrueClient? auth]) : _authOverride = auth;
+  SupabaseLoginService([GoTrueClient? auth])
+    : _authOverride = auth,
+      _nativeGoogleOverride = null,
+      _oauthFallbackOverride = null;
+
+  @visibleForTesting
+  SupabaseLoginService.test({
+    GoTrueClient? auth,
+    Future<String?> Function()? nativeGoogleIdToken,
+    Future<bool> Function(GoTrueClient auth)? oauthFallback,
+  }) : _authOverride = auth,
+       _nativeGoogleOverride = nativeGoogleIdToken,
+       _oauthFallbackOverride = oauthFallback;
 
   final GoTrueClient? _authOverride;
+  final Future<String?> Function()? _nativeGoogleOverride;
+  final Future<bool> Function(GoTrueClient auth)? _oauthFallbackOverride;
 
   GoTrueClient? get _authOrNull {
     if (_authOverride != null) return _authOverride;
@@ -144,6 +171,21 @@ class SupabaseLoginService implements LoginService {
 
   @override
   bool get hasSession => _authOrNull?.currentSession != null;
+
+  @override
+  bool get isCurrentUserConfirmed =>
+      _authOrNull?.currentUser?.emailConfirmedAt != null;
+
+  @override
+  String? get currentUserName {
+    final meta = _authOrNull?.currentUser?.userMetadata;
+    if (meta == null) return null;
+    for (final key in ['full_name', 'name']) {
+      final raw = meta[key];
+      if (raw is String && raw.trim().isNotEmpty) return raw.trim();
+    }
+    return null;
+  }
 
   @override
   Future<void> signIn(String email, String password) async {
@@ -221,40 +263,33 @@ class SupabaseLoginService implements LoginService {
 
   bool _googleReady = false;
 
+  Future<String?> _obtainNativeGoogleIdToken() async {
+    if (_nativeGoogleOverride != null) {
+      return _nativeGoogleOverride();
+    }
+    final google = GoogleSignIn.instance;
+    if (!_googleReady) {
+      await google.initialize(serverClientId: SupabaseConfig.googleWebClientId);
+      _googleReady = true;
+    }
+    final account = await google.authenticate();
+    return account.authentication.idToken;
+  }
+
   @override
   Future<bool> signInWithGoogle() async {
     final auth = _requireAuth;
-    final google = GoogleSignIn.instance;
-    final GoogleSignInAccount account;
+    String? idToken;
     try {
-      if (!_googleReady) {
-        await google.initialize(
-          serverClientId: SupabaseConfig.googleWebClientId,
-        );
-        _googleReady = true;
-      }
-      account = await google.authenticate();
+      idToken = await _obtainNativeGoogleIdToken();
     } on GoogleSignInException catch (e) {
       if (e.code == GoogleSignInExceptionCode.canceled) return false;
-      final detail = (e.description ?? '').trim();
-      final hint =
-          e.code == GoogleSignInExceptionCode.providerConfigurationError ||
-              e.code == GoogleSignInExceptionCode.clientConfigurationError
-          ? 'Verify Google OAuth setup (Web Client ID and Android SHA-1 for com.edutrack.app).'
-          : detail.isNotEmpty
-          ? detail
-          : 'Check the internet connection and try again.';
-      throw LoginException(
-        'google-${e.code.name}',
-        'Google login failed (${e.code.name}): $hint',
-      );
+      // Credential Manager fails locally when Android OAuth SHA-1 or Play
+      // Services is not configured; fall back to Supabase browser OAuth PKCE.
+      return _runGoogleOAuthFallback(auth);
     }
-    final idToken = account.authentication.idToken;
     if (idToken == null) {
-      throw const LoginException(
-        'google-no-token',
-        'Google did not return a login token. Please try again.',
-      );
+      return _runGoogleOAuthFallback(auth);
     }
     try {
       await auth.signInWithIdToken(
@@ -265,6 +300,104 @@ class SupabaseLoginService implements LoginService {
       throw _friendly(e);
     }
     return true;
+  }
+
+  Future<bool> _runGoogleOAuthFallback(GoTrueClient auth) {
+    if (_oauthFallbackOverride != null) {
+      return _oauthFallbackOverride(auth);
+    }
+    return _signInWithGoogleOAuth(auth);
+  }
+
+  /// Opens Supabase Google OAuth in the browser and waits for SupabaseAuth's
+  /// deep-link handler (`com.edutrack.app://login-callback`) to finish PKCE.
+  Future<bool> _signInWithGoogleOAuth(GoTrueClient auth) async {
+    final completer = Completer<bool>();
+    StreamSubscription<AuthState>? sub;
+    Timer? overallTimer;
+    Timer? resumeTimer;
+    _ResumeObserver? observer;
+    var leftForeground = false;
+
+    void finishOk(bool signedIn) {
+      if (!completer.isCompleted) completer.complete(signedIn);
+    }
+
+    void finishError(Object error) {
+      if (completer.isCompleted) return;
+      if (error is LoginException) {
+        completer.completeError(error);
+      } else if (error is AuthException) {
+        completer.completeError(_friendly(error));
+      } else {
+        completer.completeError(
+          const LoginException(
+            'google-oauth-failed',
+            'Google sign-in could not be completed. Please try again.',
+          ),
+        );
+      }
+    }
+
+    sub = auth.onAuthStateChange.listen((state) {
+      if (state.session != null || auth.currentSession != null) {
+        finishOk(true);
+      }
+    }, onError: (Object error, StackTrace _) => finishError(error));
+
+    WidgetsBinding? binding;
+    try {
+      binding = WidgetsBinding.instance;
+    } catch (_) {
+      binding = null;
+    }
+
+    if (binding != null) {
+      observer = _ResumeObserver(
+        onStateChanged: (state) {
+          if (state == AppLifecycleState.paused ||
+              state == AppLifecycleState.hidden) {
+            leftForeground = true;
+            resumeTimer?.cancel();
+            return;
+          }
+          if (state == AppLifecycleState.resumed && leftForeground) {
+            resumeTimer?.cancel();
+            // Give AppLinks + getSessionFromUrl time to exchange the PKCE code.
+            resumeTimer = Timer(const Duration(seconds: 6), () {
+              finishOk(auth.currentSession != null);
+            });
+          }
+        },
+      );
+      binding.addObserver(observer);
+    }
+
+    overallTimer = Timer(const Duration(minutes: 3), () => finishOk(false));
+
+    try {
+      final launched = await auth.signInWithOAuth(
+        OAuthProvider.google,
+        redirectTo: SupabaseConfig.oauthRedirectUrl,
+        queryParams: const {'prompt': 'select_account'},
+      );
+      if (!launched) {
+        throw const LoginException(
+          'google-browser-unavailable',
+          'Could not open the browser for Google sign-in.',
+        );
+      }
+      return await completer.future;
+    } on AuthException catch (e) {
+      throw _friendly(e);
+    } finally {
+      await sub.cancel();
+      overallTimer.cancel();
+      resumeTimer?.cancel();
+      if (observer != null) {
+        binding?.removeObserver(observer);
+      }
+    }
   }
 
   @override
@@ -387,8 +520,7 @@ class SupabaseLoginService implements LoginService {
       'invalid_credentials' ||
       'invalid_grant' ||
       'user_not_found' => 'Wrong email or password.',
-      'email_not_confirmed' =>
-        'Please verify your email address with the OTP code before signing in.',
+      'email_not_confirmed' => 'Please verify your email using the OTP code or confirmation link before signing in.',
       'otp_expired' => 'That OTP code is invalid or has expired. Check the code or request a new one.',
       'otp_disabled' =>
         'Email OTP verification is turned off in Supabase Auth settings.',
@@ -407,10 +539,23 @@ class SupabaseLoginService implements LoginService {
       'session_missing' ||
       'bad_jwt' ||
       'reauthentication_needed' => 'Session expired. Please log in again.',
+      'bad_oauth_callback' ||
+      'bad_oauth_state' ||
+      'oauth_provider_not_supported' => 'Google login setup is incomplete in Supabase (check Google Client ID/Secret and Redirect URL).',
       'validation_failed' when lower.contains('email') =>
         'Enter a valid email.',
       _ => msg.isNotEmpty ? msg : 'Login failed ($code).',
     };
     return LoginException(code, friendly);
   }
+}
+
+class _ResumeObserver with WidgetsBindingObserver {
+  _ResumeObserver({required this.onStateChanged});
+
+  final void Function(AppLifecycleState state) onStateChanged;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      onStateChanged(state);
 }

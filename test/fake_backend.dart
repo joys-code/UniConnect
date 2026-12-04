@@ -14,6 +14,7 @@ class _Account {
   String password;
   bool active = true;
   bool emailConfirmed = true;
+  bool inBackend = true;
 }
 
 /// A tiny stand-in for the Node backend plus Supabase Auth ([login]):
@@ -80,6 +81,13 @@ class FakeBackend {
   bool requireOtp = false;
   String validOtp = '123456';
   int otpResends = 0;
+
+  /// Simulates clicking Supabase's confirmation link in email while no
+  /// `public.users` row exists yet in the backend database.
+  void confirmEmailByLink(String email) {
+    final acc = _accounts[email.trim().toLowerCase()];
+    if (acc != null) acc.emailConfirmed = true;
+  }
 
   int _next = 0;
   final extraExams = <Map<String, dynamic>>[];
@@ -440,6 +448,7 @@ class FakeBackend {
 
     if (req.method == 'POST' &&
         (path == '/auth/google' || path == '/auth/complete-signup')) {
+      acc.inBackend = true;
       if (body['name'] is String &&
           (body['name'] as String).trim().isNotEmpty) {
         acc.user['name'] = (body['name'] as String).trim();
@@ -461,6 +470,12 @@ class FakeBackend {
     }
 
     if (req.method == 'POST' && path == '/auth/session') {
+      if (!acc.inBackend) {
+        return _error(
+          401,
+          'This login has no EduTrack account. Please contact the admin.',
+        );
+      }
       if (body['role'] != null && acc.user['role'] != body['role']) {
         return _error(403, 'This is not a ${body['role']} account.');
       }
@@ -1384,6 +1399,23 @@ class FakeLogin implements LoginService {
   @override
   bool get hasSession => token != null;
 
+  String? get _currentEmail => token == null ? null : _server._tokens[token];
+
+  @override
+  bool get isCurrentUserConfirmed {
+    final email = _currentEmail;
+    if (email == null) return false;
+    return _server._accounts[email]?.emailConfirmed ?? false;
+  }
+
+  @override
+  String? get currentUserName {
+    final email = _currentEmail;
+    if (email == null) return null;
+    final raw = _server._accounts[email]?.user['name'] as String?;
+    return raw != null && raw.trim().isNotEmpty ? raw.trim() : null;
+  }
+
   @override
   Future<void> signIn(String email, String password) async {
     final acc = _server._accounts[email.trim().toLowerCase()];
@@ -1420,16 +1452,19 @@ class FakeLogin implements LoginService {
         'This email is already registered. Sign in instead.',
       );
     }
-    _server._accounts[normalized] = _Account({
-      'id': 'usr-r${_server._next}',
-      'name': name.trim(),
-      'email': normalized,
-      'role': 'student',
-      'isActive': true,
-      'teacherId': null,
-      'departmentId': null,
-      'department': null,
-    }, password)..emailConfirmed = !_server.requireOtp;
+    _server._accounts[normalized] =
+        _Account({
+            'id': 'usr-r${_server._next}',
+            'name': name.trim(),
+            'email': normalized,
+            'role': 'student',
+            'isActive': true,
+            'teacherId': null,
+            'departmentId': null,
+            'department': null,
+          }, password)
+          ..emailConfirmed = !_server.requireOtp
+          ..inBackend = !_server.requireOtp;
     if (_server.requireOtp) return true;
     token = 'sb-${_server._next++}';
     _server._tokens[token!] = normalized;

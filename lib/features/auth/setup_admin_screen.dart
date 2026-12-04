@@ -69,6 +69,7 @@ class _SetupAdminScreenState extends State<SetupAdminScreen> {
         AppRoutes.verifyOtp,
         arguments: OtpVerificationRequest(
           email: _email.text.trim(),
+          password: _password.text,
           name: _name.text.trim(),
           role: UserRole.admin,
           departmentId: _department!.id,

@@ -79,6 +79,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
             AppRoutes.verifyOtp,
             arguments: OtpVerificationRequest(
               email: _email.text.trim(),
+              password: _password.text,
               name: _name.text.trim(),
               role: UserRole.student,
               departmentId: _department?.id,
