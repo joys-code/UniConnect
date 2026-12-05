@@ -9,18 +9,18 @@ const {
 const { logActivity } = require('../scope');
 
 /**
- * Logging in happens in the app with Supabase Authentication; the app then
- * sends the Supabase access token as "Authorization: Bearer <token>".
+ * Logging in happens in the app with Firebase Authentication; the app then
+ * sends the Firebase ID token as "Authorization: Bearer <token>".
  *
  * Public:  GET /status, GET /departments,
  *          POST /setup (main admin, once), POST /register (student),
- *          POST /migrate (moves a legacy password_hash account to Supabase Auth)
+ *          POST /migrate (moves a pre-Firebase account to Firebase)
  * Logged in: POST /session (checks role + department after login), GET /me,
  *            POST /google (student sign-up with a Google login)
  */
 module.exports = function authRoutes(db, config) {
   const r = express.Router();
-  const acc = accounts(db, config.auth);
+  const acc = accounts(db, config.firebase);
   const getDept = db.prepare('SELECT * FROM departments WHERE id = ?');
   const byEmail = db.prepare('SELECT * FROM users WHERE email = ?');
   const byId = db.prepare('SELECT * FROM users WHERE id = ?');
@@ -66,7 +66,7 @@ module.exports = function authRoutes(db, config) {
 
   /**
    * Web admin panel login. The browser posts email + password here; the
-   * server talks to Supabase Auth and returns the access token used for API calls.
+   * server talks to Firebase and returns the ID token used for API calls.
    * The user still has to be an admin (checked by GET /auth/me).
    */
   r.post('/login', async (req, res) => {
@@ -74,37 +74,37 @@ module.exports = function authRoutes(db, config) {
     const password = String(req.body.password ?? '');
     if (!isEmail(email)) throw bad('Enter a valid email.');
     if (!password) throw bad('Enter your password.');
-    const session = await config.auth.signInWithPassword(email, password);
+    const session = await config.firebase.signInWithPassword(email, password);
     res.json({
       idToken: session.idToken,
       refreshToken: session.refreshToken,
       expiresIn: Number(session.expiresIn ?? 3600),
       email: session.email ?? email,
-      localId: session.uid ?? session.localId ?? null,
+      localId: session.localId ?? null,
     });
   });
 
   r.post('/refresh', async (req, res) => {
     const refreshToken = str(req.body.refreshToken);
     if (!refreshToken) throw bad('No refresh token.');
-    const session = await config.auth.refreshIdToken(refreshToken);
+    const session = await config.firebase.refreshIdToken(refreshToken);
     res.json({
-      idToken: session.idToken,
-      refreshToken: session.refreshToken,
-      expiresIn: Number(session.expiresIn ?? 3600),
+      idToken: session.id_token ?? session.idToken,
+      refreshToken: session.refresh_token ?? session.refreshToken,
+      expiresIn: Number(session.expires_in ?? session.expiresIn ?? 3600),
     });
   });
 
   // First-time setup: the university's main admin (only while no admin exists).
   // Department admins are added later by the main admin. The app signs in
-  // with Supabase Auth afterwards.
+  // with Firebase afterwards.
   r.post('/setup', async (req, res) => {
     validateAccount(req.body);
     if (anyAdmin()) throw conflict('EduTrack is already set up. Please log in.');
     const dept = findDepartment(req.body);
     const email = str(req.body.email);
     if (byEmail.get(email)) throw conflict('This email is already registered.');
-    // The Supabase Auth call above takes a while, so a second setup request can
+    // The Firebase call above takes a while, so a second setup request can
     // pass the first check meanwhile. Check again inside the transaction
     // that saves the account (createAccount then removes the new login).
     const id = await acc.createAccount(
@@ -154,13 +154,13 @@ module.exports = function authRoutes(db, config) {
     res.status(201).json(userOut(byId.get(id)));
   });
 
-  // Legacy accounts without Supabase Auth yet: when Supabase Auth says
-  // "invalid credentials", the app sends email + password here once. If they
-  // match the old password, a Supabase Auth login with the same password is created.
+  // Accounts made before Firebase: when Firebase says "no such login", the
+  // app sends the email + password here once. If they match the old
+  // password, a Firebase login with the same password is created.
   r.post('/migrate', async (req, res) => {
     const user = byEmail.get(str(req.body.email));
     const password = String(req.body.password ?? '');
-    if (!user || user.auth_uid || !checkPassword(password, user.password_hash)) {
+    if (!user || user.firebase_uid || !checkPassword(password, user.password_hash)) {
       throw new HttpError(401, 'Wrong email or password.');
     }
     const login = await acc.createLogin({
@@ -169,13 +169,13 @@ module.exports = function authRoutes(db, config) {
       name: user.name,
       isActive: !!user.is_active,
     });
-    db.prepare("UPDATE users SET auth_uid = ?, password_hash = '' WHERE id = ?").run(login.uid, user.id);
+    db.prepare("UPDATE users SET firebase_uid = ?, password_hash = '' WHERE id = ?").run(login.uid, user.id);
     res.json({ ok: true });
   });
 
-  // Called right after a Supabase Auth login: is this the right role and
+  // Called right after a Firebase login: is this the right role and
   // department? (The main admin may log in from any department.)
-  r.post('/session', authenticate(db, config.auth), (req, res) => {
+  r.post('/session', authenticate(db, config.firebase), (req, res) => {
     const user = req.user;
     const role = str(req.body.role);
     if (role && ROLES.includes(role) && user.role !== role) {
@@ -190,23 +190,22 @@ module.exports = function authRoutes(db, config) {
     res.json(userOut(user));
   });
 
-  // Finishes account setup after a verified client Supabase Auth flow
-  // ("Continue with Google" or Email OTP sign-up verification).
-  // Body: { role: 'student' | 'admin', departmentId, name }.
-  // If this Supabase user has no EduTrack account yet:
-  //  - student → a student account in the optional chosen department;
-  //  - admin   → only while EduTrack has no admin at all (first-time setup):
-  //              the university's main admin.
-  // Teachers and later admins are never created here.
-  const completeVerifiedSignup = (req, res) => {
+  // "Continue with Google": the app has already signed in to Firebase with
+  // Google. Body: { role: 'student' | 'admin', departmentId }.
+  // If this Google login has no EduTrack account yet:
+  //  - student → a student account in the chosen department;
+  //  - admin   → only while EduTrack has no admin at all (first-time
+  //              setup, like POST /setup): the university's main admin.
+  // Teachers and later admins are never made here (the admin adds them).
+  r.post('/google', verifyLogin(config.firebase), (req, res) => {
     const claims = req.claims;
-    const linked = db.prepare('SELECT * FROM users WHERE auth_uid = ?').get(claims.uid)
+    const linked = db.prepare('SELECT * FROM users WHERE firebase_uid = ?').get(claims.uid)
       ?? linkByEmail(db, claims);
     if (linked) return res.json(userOut(linked));
     const role = str(req.body.role) || 'student';
     if (role !== 'student' && role !== 'admin') throw new HttpError(401, NO_ACCOUNT);
     if (role === 'admin' && anyAdmin()) throw new HttpError(401, NO_ACCOUNT);
-    if (!claims.email) throw bad('This account has no email address.');
+    if (!claims.email) throw bad('This Google account has no email address.');
     if (byEmail.get(claims.email)) {
       throw conflict('This email is already registered. Log in with your email and password.');
     }
@@ -221,7 +220,7 @@ module.exports = function authRoutes(db, config) {
       // Checked again inside the transaction: two first-time setups at once.
       if (role === 'admin' && anyAdmin()) throw new HttpError(401, NO_ACCOUNT);
       db.prepare(
-        `INSERT INTO users (id, department_id, name, email, password_hash, role, is_active, is_super, auth_uid, student_id, created_at)
+        `INSERT INTO users (id, department_id, name, email, password_hash, role, is_active, is_super, firebase_uid, student_id, created_at)
          VALUES (?, ?, ?, ?, '', ?, 1, ?, ?, ?, ?)`,
       ).run(
         id,
@@ -236,17 +235,14 @@ module.exports = function authRoutes(db, config) {
       );
     });
     res.status(201).json(userOut(byId.get(id)));
-  };
+  });
 
-  r.post('/google', verifyLogin(config.auth), completeVerifiedSignup);
-  r.post('/complete-signup', verifyLogin(config.auth), completeVerifiedSignup);
-
-  r.get('/me', authenticate(db, config.auth), (req, res) => {
+  r.get('/me', authenticate(db, config.firebase), (req, res) => {
     res.json(toUser(req.user, getDept.get(req.user.department_id)));
   });
 
   /** A user's own profile (name, contact, photo, notification preferences). */
-  r.patch('/me', authenticate(db, config.auth), async (req, res) => {
+  r.patch('/me', authenticate(db, config.firebase), async (req, res) => {
     const u = req.user;
     const name = str(req.body.name) || u.name;
     const phone = req.body.phone == null ? (u.phone ?? '') : str(req.body.phone);

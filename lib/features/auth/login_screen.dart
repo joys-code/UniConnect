@@ -3,7 +3,6 @@ import 'package:provider/provider.dart';
 
 import '../../core/errors/app_exception.dart';
 import '../../core/routes/app_routes.dart';
-import '../../core/services/login_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_typography.dart';
@@ -39,7 +38,6 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _busyGoogle = false;
   bool _submitted = false;
   String? _error;
-  bool _needsOtpVerification = false;
 
   bool get _anyBusy => _busyEmail || _busyGoogle;
 
@@ -60,32 +58,9 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void _clearAuthError(String _) {
-    if (_error != null || _needsOtpVerification) {
-      setState(() {
-        _error = null;
-        _needsOtpVerification = false;
-      });
+    if (_error != null) {
+      setState(() => _error = null);
     }
-  }
-
-  Future<void> _openOtpVerification() async {
-    final email = _email.text.trim();
-    if (email.isEmpty || _anyBusy) return;
-    final auth = context.read<AuthProvider>();
-    try {
-      await auth.resendSignupOtp(email);
-    } catch (_) {
-      // User may already have the original OTP in their inbox.
-    }
-    if (!mounted) return;
-    await Navigator.of(context).pushNamed(
-      AppRoutes.verifyOtp,
-      arguments: OtpVerificationRequest(
-        email: email,
-        password: _password.text.isEmpty ? null : _password.text,
-        role: widget.role,
-      ),
-    );
   }
 
   Future<void> _authenticate({
@@ -95,7 +70,6 @@ class _LoginScreenState extends State<LoginScreen> {
     FocusScope.of(context).unfocus();
     setState(() {
       _error = null;
-      _needsOtpVerification = false;
       _busyEmail = !google;
       _busyGoogle = google;
     });
@@ -104,13 +78,6 @@ class _LoginScreenState extends State<LoginScreen> {
       if (user == null || !mounted) return;
       Navigator.of(context)
           .pushNamedAndRemoveUntil(AppRoutes.homeFor(user), (_) => false);
-    } on LoginException catch (e) {
-      if (mounted) {
-        setState(() {
-          _error = e.message;
-          _needsOtpVerification = e.code == 'email_not_confirmed';
-        });
-      }
     } on AppException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } catch (_) {
@@ -232,12 +199,6 @@ class _LoginScreenState extends State<LoginScreen> {
                                 key: const Key('login-error-banner'),
                                 message: _error!,
                                 defaultTitle: 'Authentication failed',
-                                actionLabel: _needsOtpVerification
-                                    ? 'Verify OTP'
-                                    : null,
-                                onAction: _needsOtpVerification && !_anyBusy
-                                    ? _openOtpVerification
-                                    : null,
                               ),
                             ],
                             const SizedBox(height: AppSpacing.lg),

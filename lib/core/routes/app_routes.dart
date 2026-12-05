@@ -5,7 +5,6 @@ import '../../data/models/app_user.dart';
 import '../../data/models/user_role.dart';
 import '../../features/admin/admin_dashboard.dart';
 import '../../features/auth/login_screen.dart';
-import '../../features/auth/otp_verification_screen.dart';
 import '../../features/auth/register_screen.dart';
 import '../../features/auth/setup_admin_screen.dart';
 import '../../features/explore/explore_screen.dart';
@@ -21,7 +20,6 @@ class AppRoutes {
   static const String splash = '/';
   static const String login = '/login';
   static const String register = '/register';
-  static const String verifyOtp = '/verify-otp';
   static const String setup = '/setup';
   static const String explore = '/explore';
 
@@ -66,14 +64,6 @@ class AppRoutes {
                 ? _homeScreenFor(user)
                 : LoginScreen(role: settings.arguments as UserRole?),
           register => signedIn ? _homeScreenFor(user) : const RegisterScreen(),
-          verifyOtp =>
-            signedIn
-                ? _homeScreenFor(user)
-                : (settings.arguments is OtpVerificationRequest
-                      ? OtpVerificationScreen(
-                          request: settings.arguments as OtpVerificationRequest,
-                        )
-                      : const LoginScreen()),
           setup =>
             signedIn
                 ? _homeScreenFor(user)

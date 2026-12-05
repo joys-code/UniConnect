@@ -41,7 +41,7 @@ android {
     }
 
     defaultConfig {
-        // Android package name (also used for Google Sign-In OAuth configuration).
+        // Must match the Android app registered in Firebase (google-services.json).
         applicationId = "com.edutrack.app"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.

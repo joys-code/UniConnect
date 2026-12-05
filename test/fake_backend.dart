@@ -13,11 +13,9 @@ class _Account {
   final Map<String, dynamic> user;
   String password;
   bool active = true;
-  bool emailConfirmed = true;
-  bool inBackend = true;
 }
 
-/// A tiny stand-in for the Node backend plus Supabase Auth ([login]):
+/// A tiny stand-in for the Node backend plus Firebase ([login]):
 /// sign-in, role check in /auth/session, read-only lists. Good enough to
 /// test the app's HTTP side.
 class FakeBackend {
@@ -76,18 +74,6 @@ class FakeBackend {
 
   /// No admin yet (first-time setup).
   bool needsSetup = false;
-
-  /// Simulates Supabase email OTP confirmation when `true`.
-  bool requireOtp = false;
-  String validOtp = '123456';
-  int otpResends = 0;
-
-  /// Simulates clicking Supabase's confirmation link in email while no
-  /// `public.users` row exists yet in the backend database.
-  void confirmEmailByLink(String email) {
-    final acc = _accounts[email.trim().toLowerCase()];
-    if (acc != null) acc.emailConfirmed = true;
-  }
 
   int _next = 0;
   final extraExams = <Map<String, dynamic>>[];
@@ -357,7 +343,7 @@ class FakeBackend {
     };
   }
 
-  /// The phone's Supabase Auth login, talking to this fake.
+  /// The phone's Firebase login, talking to this fake.
   late final FakeLogin login = FakeLogin(this);
 
   ApiClient client() =>
@@ -421,9 +407,36 @@ class FakeBackend {
     if (req.method == 'POST' && path == '/auth/migrate') {
       return _error(401, 'Wrong email or password.');
     }
+    if (req.method == 'POST' && path == '/auth/setup') {
+      if (!needsSetup)
+        return _error(409, 'EduTrack is already set up. Please log in.');
+      final email = (body['email'] as String).toLowerCase();
+      if (_accounts.containsKey(email)) {
+        return _error(409, 'This email is already registered.');
+      }
+      final deptId = body['departmentId'];
+      final dept =
+          departments.where((d) => d['id'] == deptId).firstOrNull ?? department;
+      final id = 'usr-a${_next++}';
+      _accounts[email] = _Account({
+        'id': id,
+        'name': body['name'],
+        'email': email,
+        'role': 'admin',
+        'isActive': true,
+        'isSuper': true,
+        'departmentId': dept['id'],
+        'department': dept,
+      }, body['password'] as String);
+      needsSetup = false;
+      return _json({'user': _accounts[email]!.user}, 201);
+    }
     if (req.method == 'POST' && path == '/auth/register') {
       // Department optional, like the real server.
       final email = (body['email'] as String).toLowerCase();
+      if (_accounts.containsKey(email)) {
+        return _error(409, 'This email is already registered.');
+      }
       final id = 'usr-r${_next++}';
       _accounts[email] = _Account({
         'id': id,
@@ -446,9 +459,7 @@ class FakeBackend {
       return _error(401, 'Your access is disabled. Please contact the admin.');
     }
 
-    if (req.method == 'POST' &&
-        (path == '/auth/google' || path == '/auth/complete-signup')) {
-      acc.inBackend = true;
+    if (req.method == 'POST' && path == '/auth/google') {
       if (body['name'] is String &&
           (body['name'] as String).trim().isNotEmpty) {
         acc.user['name'] = (body['name'] as String).trim();
@@ -470,12 +481,6 @@ class FakeBackend {
     }
 
     if (req.method == 'POST' && path == '/auth/session') {
-      if (!acc.inBackend) {
-        return _error(
-          401,
-          'This login has no EduTrack account. Please contact the admin.',
-        );
-      }
       if (body['role'] != null && acc.user['role'] != body['role']) {
         return _error(403, 'This is not a ${body['role']} account.');
       }
@@ -1389,7 +1394,7 @@ class FakeBackend {
   }
 }
 
-/// Stand-in for Supabase Auth sign-in: issues tokens the [FakeBackend] accepts.
+/// Stand-in for Firebase sign-in: issues tokens the [FakeBackend] accepts.
 class FakeLogin implements LoginService {
   FakeLogin(this._server);
 
@@ -1399,106 +1404,27 @@ class FakeLogin implements LoginService {
   @override
   bool get hasSession => token != null;
 
-  String? get _currentEmail => token == null ? null : _server._tokens[token];
-
-  @override
-  bool get isCurrentUserConfirmed {
-    final email = _currentEmail;
-    if (email == null) return false;
-    return _server._accounts[email]?.emailConfirmed ?? false;
-  }
-
-  @override
-  String? get currentUserName {
-    final email = _currentEmail;
-    if (email == null) return null;
-    final raw = _server._accounts[email]?.user['name'] as String?;
-    return raw != null && raw.trim().isNotEmpty ? raw.trim() : null;
-  }
-
   @override
   Future<void> signIn(String email, String password) async {
     final acc = _server._accounts[email.trim().toLowerCase()];
     if (acc == null || acc.password != password) {
       throw const LoginException(
-        'invalid_credentials',
+        'invalid-credential',
         'Wrong email or password.',
       );
     }
-    if (!acc.emailConfirmed) {
-      throw const LoginException(
-        'email_not_confirmed',
-        'Please verify your email address with the OTP code before signing in.',
-      );
-    }
     if (!acc.active) {
-      throw const LoginException('user_banned', 'Your access is disabled.');
+      throw const LoginException('user-disabled', 'Your access is disabled.');
     }
-    token = 'sb-${_server._next++}';
+    token = 'fb-${_server._next++}';
     _server._tokens[token!] = acc.user['email'] as String;
-  }
-
-  @override
-  Future<bool> signUp({
-    required String name,
-    required String email,
-    required String password,
-  }) async {
-    final normalized = email.trim().toLowerCase();
-    final existing = _server._accounts[normalized];
-    if (existing != null && existing.emailConfirmed) {
-      throw const LoginException(
-        'user_already_exists',
-        'This email is already registered. Sign in instead.',
-      );
-    }
-    _server._accounts[normalized] =
-        _Account({
-            'id': 'usr-r${_server._next}',
-            'name': name.trim(),
-            'email': normalized,
-            'role': 'student',
-            'isActive': true,
-            'teacherId': null,
-            'departmentId': null,
-            'department': null,
-          }, password)
-          ..emailConfirmed = !_server.requireOtp
-          ..inBackend = !_server.requireOtp;
-    if (_server.requireOtp) return true;
-    token = 'sb-${_server._next++}';
-    _server._tokens[token!] = normalized;
-    return false;
-  }
-
-  @override
-  Future<void> verifyEmailOtp({
-    required String email,
-    required String token,
-  }) async {
-    final normalized = email.trim().toLowerCase();
-    final acc = _server._accounts[normalized];
-    if (acc == null || token.trim() != _server.validOtp) {
-      throw const LoginException(
-        'otp_expired',
-        'That OTP code is invalid or has expired. Check the code or request a new one.',
-      );
-    }
-    acc.emailConfirmed = true;
-    this.token = 'sb-${_server._next++}';
-    _server._tokens[this.token!] = normalized;
-  }
-
-  @override
-  Future<void> resendEmailOtp({required String email}) async {
-    _server.otpResends++;
   }
 
   @override
   Future<bool> signInWithGoogle() async {
     final email = _server.googleEmail;
     if (email == null) return false;
-    // Like Supabase Auth + POST /auth/google: an unknown Google user becomes a
+    // Like Firebase + POST /auth/google: an unknown Google user becomes a
     // student (the server decides; teachers/admins must exist).
     _server._accounts.putIfAbsent(
       email,
@@ -1513,7 +1439,7 @@ class FakeLogin implements LoginService {
         'department': FakeBackend.department,
       }, ''),
     );
-    token = 'sb-${_server._next++}';
+    token = 'fb-${_server._next++}';
     _server._tokens[token!] = email;
     return true;
   }

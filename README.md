@@ -38,8 +38,8 @@ add teachers → build or upload the routine → add exams.
 
 ## Android release build
 
-- Package name (applicationId): `com.edutrack.app`. Configure this package name
-  with Google Cloud Console if using Google Sign-In alongside Supabase Auth.
+- Package name (applicationId): `com.edutrack.app`. It must match the
+  Android app in Firebase (`android/app/google-services.json`).
 - Signing: copy `android/key.properties.example` to `android/key.properties`
   and fill it in. Without it, release builds are signed with the debug key.
   `key.properties` and `*.jks` are gitignored — never commit them.
@@ -50,7 +50,7 @@ flutter build apk --release --dart-define-from-file=.env
 
 ## Structure
 ```
-backend/     Express API, Supabase Postgres, Supabase Auth, seed/departments/*.json, tests
+backend/     Express API, Supabase Postgres, Firebase login, seed/departments/*.json, tests
 lib/
 ├── core/        constants (API_URL), api client, theme, routes, utils, widgets
 ├── data/        models, repositories (REST + offline cache), services

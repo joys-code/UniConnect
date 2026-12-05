@@ -128,7 +128,7 @@ module.exports = function userRoutes(db, acc) {
     if (Object.keys(change).length || roleOrDeptChanged) {
       const login = Object.keys(change).length
         ? await acc.updateLogin(u, change)
-        : { authUid: null, validAfter: nowSec };
+        : { firebaseUid: null, validAfter: nowSec };
       const validAfter = roleOrDeptChanged ? Math.max(login.validAfter, nowSec) : login.validAfter;
 
       tx(db, () => {
@@ -141,14 +141,14 @@ module.exports = function userRoutes(db, acc) {
         }
         db.prepare(
           `UPDATE users SET is_active = ?, role = ?, department_id = ?,
-                  auth_uid = COALESCE(?, auth_uid),
+                  firebase_uid = COALESCE(?, firebase_uid),
                   tokens_valid_after = ?, password_hash = CASE WHEN ? THEN '' ELSE password_hash END
             WHERE id = ?`,
         ).run(
           (change.isActive ?? !!u.is_active) ? 1 : 0,
           nextRole,
           nextDeptId,
-          login.authUid,
+          login.firebaseUid,
           validAfter,
           change.password ? 1 : 0,
           u.id,
@@ -166,7 +166,7 @@ module.exports = function userRoutes(db, acc) {
     if (u.role === 'teacher') throw bad('Delete the teacher from the Teachers list instead.');
     ensureNotLastAdmin(u);
     db.prepare('DELETE FROM users WHERE id = ?').run(u.id);
-    await acc.deleteLogins([u.auth_uid]);
+    await acc.deleteLogins([u.firebase_uid]);
     res.status(204).end();
   });
 

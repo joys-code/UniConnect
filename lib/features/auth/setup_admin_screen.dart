@@ -11,7 +11,6 @@ import '../../core/widgets/app_card.dart';
 import '../../core/widgets/error_state.dart';
 import '../../core/widgets/feedback.dart';
 import '../../data/models/department.dart';
-import '../../data/models/user_role.dart';
 import '../../providers/auth_provider.dart';
 import 'auth_form_header.dart';
 import 'department_picker.dart';
@@ -46,36 +45,21 @@ class _SetupAdminScreenState extends State<SetupAdminScreen> {
   Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _busy = true);
-    var completedImmediately = false;
-    final ok = await runWithFeedback(context, () async {
-      completedImmediately = await context
-          .read<AuthProvider>()
-          .createFirstAdmin(
-            name: _name.text,
-            email: _email.text,
-            password: _password.text,
-            departmentId: _department!.id,
-          );
-    });
+    final ok = await runWithFeedback(
+      context,
+      () => context.read<AuthProvider>().createFirstAdmin(
+        name: _name.text,
+        email: _email.text,
+        password: _password.text,
+        departmentId: _department!.id,
+      ),
+      success: 'Welcome! Your admin account is ready.',
+    );
     if (!mounted) return;
     setState(() => _busy = false);
-    if (!ok) return;
-    if (completedImmediately) {
-      showAppSnack(context, 'Welcome! Your admin account is ready.');
+    if (ok) {
       Navigator.of(context)
           .pushNamedAndRemoveUntil(AppRoutes.adminDashboard, (_) => false);
-    } else {
-      Navigator.of(context).pushNamed(
-        AppRoutes.verifyOtp,
-        arguments: OtpVerificationRequest(
-          email: _email.text.trim(),
-          password: _password.text,
-          name: _name.text.trim(),
-          role: UserRole.admin,
-          departmentId: _department!.id,
-          isInitialSetup: true,
-        ),
-      );
     }
   }
 

@@ -6,13 +6,13 @@ const crypto = require('node:crypto');
 const jwt = require('jsonwebtoken');
 const { openTestDb, initDb, seedDepartments, getMeta, SCHEMA_VERSION } = require('../src/db');
 const { databaseConfig } = require('../src/bootstrap');
-const { createSupabaseAuth, deriveSupabaseUrl } = require('../src/supabase_auth');
+const { createFirebase } = require('../src/firebase');
 const { toPgParams } = require('../src/postgres');
 const { parseDate, dhakaYear } = require('../src/model');
 const { createApp } = require('../src/app');
-const { fakeSupabaseAuth } = require('./fake-supabase-auth');
+const { fakeFirebase } = require('./fake-firebase');
 
-const auth = fakeSupabaseAuth();
+const firebase = fakeFirebase();
 
 let server;
 let base;
@@ -22,7 +22,7 @@ before(async () => {
   // A real Postgres (PGlite) in memory: same SQL as Supabase.
   db = openTestDb();
   seedDepartments(db);
-  const app = createApp(db, { auth });
+  const app = createApp(db, { firebase });
   await new Promise((resolve) => {
     server = app.listen(0, '127.0.0.1', resolve);
   });
@@ -49,14 +49,14 @@ async function call(method, path, { token, body, dept } = {}) {
 }
 
 /**
- * What the app does to log in: Supabase Auth sign-in, then POST /auth/session
+ * What the app does to log in: Firebase sign-in, then POST /auth/session
  * with the chosen role / department. Returns { status, body: { user, token } }.
  */
 async function login({ email, password, role, departmentId }) {
-  const sb = auth.signIn(email, password);
-  if (sb.error) return { status: sb.error === 'user_banned' ? 403 : 401, body: { error: sb.error } };
-  const r = await call('POST', '/auth/session', { token: sb.token, body: { role, departmentId } });
-  return { status: r.status, body: { ...r.body, token: sb.token } };
+  const fb = firebase.signIn(email, password);
+  if (fb.error) return { status: fb.error === 'user-disabled' ? 403 : 401, body: { error: fb.error } };
+  const r = await call('POST', '/auth/session', { token: fb.token, body: { role, departmentId } });
+  return { status: r.status, body: { ...r.body, token: fb.token } };
 }
 
 const state = {};
@@ -77,7 +77,7 @@ test('setup creates the first admin once', async () => {
   assert.equal(r.status, 201);
   assert.equal(r.body.user.role, 'admin');
   assert.equal(r.body.user.isSuper, true);
-  assert.equal(auth.users.size, 1);
+  assert.equal(firebase.users.size, 1);
   state.admin = (await login({ email: 'admin@psy.edu', password: 'secret1' })).body.token;
   assert.ok(state.admin);
 
@@ -87,7 +87,7 @@ test('setup creates the first admin once', async () => {
   assert.equal(again.status, 409);
 });
 
-test('api needs a valid Supabase Auth token', async () => {
+test('api needs a valid Firebase token', async () => {
   assert.equal((await call('GET', '/courses')).status, 401);
   assert.equal((await call('GET', '/courses', { token: 'nope' })).status, 401);
   const r = await call('GET', '/courses', { token: state.admin });
@@ -267,7 +267,7 @@ test('admin resetting a password ends the old session', async () => {
   state.student = fresh.body.token;
 });
 
-test('an account made before Supabase Auth moves over with its old password', async () => {
+test('an account made before Firebase moves over with its old password', async () => {
   const bcrypt = require('bcryptjs');
   db.prepare(
     `INSERT INTO users (id, department_id, name, email, password_hash, role)
@@ -285,8 +285,8 @@ test('an account made before Supabase Auth moves over with its old password', as
   assert.equal((await call('POST', '/auth/migrate', { body: { email: 'old@psy.edu', password: 'oldpass1' } })).status, 401);
 });
 
-test('a Supabase Auth login without an EduTrack account is refused', async () => {
-  await auth.createUser({ email: 'stranger@x.com', password: 'secret1' });
+test('a Firebase login without an EduTrack account is refused', async () => {
+  await firebase.createUser({ email: 'stranger@x.com', password: 'secret1' });
   const r = await login({ email: 'stranger@x.com', password: 'secret1' });
   assert.equal(r.status, 401);
 });
@@ -481,16 +481,16 @@ test('exam routine: convert any file, then upload (add, update, default type)', 
   assert.equal(after.filter((e) => e.type === 'final').length, 2);
 });
 
-test('deleting a teacher removes the Supabase Auth login; a leftover login is taken over', async () => {
+test('deleting a teacher removes the Firebase login; a leftover login is taken over', async () => {
   const add = await call('POST', '/teachers', {
     token: state.admin, body: { name: 'Temp Teacher', email: 'temp@psy.edu', password: 'temp123' },
   });
   assert.equal(add.status, 201);
-  assert.ok(await auth.findUidByEmail('temp@psy.edu'));
+  assert.ok(await firebase.findUidByEmail('temp@psy.edu'));
   assert.equal((await call('DELETE', `/teachers/${add.body.id}`, { token: state.admin })).status, 204);
-  assert.equal(await auth.findUidByEmail('temp@psy.edu'), null);
+  assert.equal(await firebase.findUidByEmail('temp@psy.edu'), null);
 
-  // stranger@x.com exists only in Supabase Auth: the admin's password wins.
+  // stranger@x.com exists only in Firebase: the admin's password wins.
   const t = await call('POST', '/teachers', {
     token: state.admin, body: { name: 'Stranger', email: 'stranger@x.com', password: 'admin99' },
   });
@@ -500,17 +500,17 @@ test('deleting a teacher removes the Supabase Auth login; a leftover login is ta
 });
 
 test('/auth/setup: two requests at the same time make only one main admin', async () => {
-  // A fresh server whose Supabase Auth is slow, so both requests pass the
+  // A fresh server whose Firebase is slow, so both requests pass the
   // first "no admin yet" check before either saves its account.
-  const sb = fakeSupabaseAuth();
-  const createUser = sb.createUser;
-  sb.createUser = async (args) => {
+  const fb = fakeFirebase();
+  const createUser = fb.createUser;
+  fb.createUser = async (args) => {
     await new Promise((r) => setTimeout(r, 30));
     return createUser(args);
   };
   const fresh = openTestDb();
   seedDepartments(fresh);
-  const srv = createApp(fresh, { auth: sb, logRequests: false }).listen(0, '127.0.0.1');
+  const srv = createApp(fresh, { firebase: fb, logRequests: false }).listen(0, '127.0.0.1');
   await new Promise((r) => srv.once('listening', r));
   const url = `http://127.0.0.1:${srv.address().port}/api/auth/setup`;
   const setup = (email) =>
@@ -523,8 +523,8 @@ test('/auth/setup: two requests at the same time make only one main admin', asyn
     const statuses = (await Promise.all([setup('a@psy.edu'), setup('b@psy.edu')])).sort();
     assert.deepEqual(statuses, [201, 409]);
     assert.equal(fresh.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'").get().n, 1);
-    // The loser's Supabase Auth login is removed again.
-    assert.equal(sb.users.size, 1);
+    // The loser's Firebase login is removed again.
+    assert.equal(fb.users.size, 1);
     // And once an admin exists, setup stays closed.
     assert.equal(await setup('c@psy.edu'), 409);
   } finally {
@@ -615,7 +615,7 @@ test('bodies over the Vercel limit get a clear 413', async () => {
 });
 
 test('Continue with Google: student signs up, teacher/admin must already exist', async () => {
-  const google = async (email, name) => auth.signInWithGoogle(email, name).token;
+  const google = async (email, name) => firebase.signInWithGoogle(email, name).token;
 
   // New Google user as student → account in the chosen department.
   const tok = await google('newstudent@gmail.com', 'Nusrat Jahan');
@@ -652,12 +652,12 @@ test('Continue with Google: student signs up, teacher/admin must already exist',
   assert.equal(noStudent.body.user.role, 'teacher');
 });
 
-test('Google login links an account made before Supabase Auth (verified email)', async () => {
+test('Google login links an account made before Firebase (verified email)', async () => {
   db.prepare(
     `INSERT INTO users (id, department_id, name, email, password_hash, role, is_active)
      VALUES ('usr-old-g', ?, 'Old Student', 'oldstudent@gmail.com', 'x', 'student', 1)`,
   ).run(state.deptId);
-  const tok = auth.signInWithGoogle('oldstudent@gmail.com', 'Old Student').token;
+  const tok = firebase.signInWithGoogle('oldstudent@gmail.com', 'Old Student').token;
   const s = await call('POST', '/auth/session', { token: tok, body: { role: 'student' } });
   assert.equal(s.status, 200, JSON.stringify(s.body));
   assert.equal(s.body.user.id, 'usr-old-g');
@@ -665,16 +665,16 @@ test('Google login links an account made before Supabase Auth (verified email)',
 
 test('Continue with Google as admin: main admin only on a brand-new server', async () => {
   // This server already has admins: Google can't make another one.
-  const late = auth.signInWithGoogle('late.admin@gmail.com', 'Late').token;
+  const late = firebase.signInWithGoogle('late.admin@gmail.com', 'Late').token;
   const refused = await call('POST', '/auth/google', { token: late, body: { role: 'admin', departmentId: state.deptId } });
   assert.equal(refused.status, 401);
   assert.match(refused.body.error, /no EduTrack account/);
 
   // A fresh server: the first Google admin becomes the main admin.
-  const sb = fakeSupabaseAuth();
+  const fb = fakeFirebase();
   const fresh = openTestDb();
   seedDepartments(fresh);
-  const srv = createApp(fresh, { auth: sb, logRequests: false }).listen(0, '127.0.0.1');
+  const srv = createApp(fresh, { firebase: fb, logRequests: false }).listen(0, '127.0.0.1');
   await new Promise((r) => srv.once('listening', r));
   const url = `http://127.0.0.1:${srv.address().port}/api`;
   const post = (p, token, body) => fetch(url + p, {
@@ -684,14 +684,14 @@ test('Continue with Google as admin: main admin only on a brand-new server', asy
   }).then(async (r) => ({ status: r.status, body: await r.json() }));
   try {
     const dept = fresh.prepare("SELECT id FROM departments WHERE code = 'PSY'").get().id;
-    const owner = sb.signInWithGoogle('owner@gmail.com', 'Owner').token;
+    const owner = fb.signInWithGoogle('owner@gmail.com', 'Owner').token;
     const made = await post('/auth/google', owner, { role: 'admin', departmentId: dept });
     assert.equal(made.status, 201, JSON.stringify(made.body));
     assert.equal(made.body.user.role, 'admin');
     assert.equal(made.body.user.isSuper, true);
     assert.equal((await post('/auth/session', owner, { role: 'admin' })).status, 200);
     // Setup is now closed for everyone else.
-    const second = sb.signInWithGoogle('second@gmail.com', 'Second').token;
+    const second = fb.signInWithGoogle('second@gmail.com', 'Second').token;
     assert.equal((await post('/auth/google', second, { role: 'admin', departmentId: dept })).status, 401);
   } finally {
     srv.close();
@@ -700,10 +700,10 @@ test('Continue with Google as admin: main admin only on a brand-new server', asy
 });
 
 test('main admin without a home department: every department can be deleted', async () => {
-  const sb = fakeSupabaseAuth();
+  const fb = fakeFirebase();
   const fresh = openTestDb();
   seedDepartments(fresh);
-  const srv = createApp(fresh, { auth: sb, logRequests: false }).listen(0, '127.0.0.1');
+  const srv = createApp(fresh, { firebase: fb, logRequests: false }).listen(0, '127.0.0.1');
   await new Promise((r) => srv.once('listening', r));
   const url = `http://127.0.0.1:${srv.address().port}/api`;
   const req = (method, p, token, { body, dept } = {}) => fetch(url + p, {
@@ -717,7 +717,7 @@ test('main admin without a home department: every department can be deleted', as
   }).then(async (r) => ({ status: r.status, body: r.status === 204 ? null : await r.json() }));
   try {
     const psy = fresh.prepare("SELECT id FROM departments WHERE code = 'PSY'").get().id;
-    const owner = sb.signInWithGoogle('owner@gmail.com', 'Owner').token;
+    const owner = fb.signInWithGoogle('owner@gmail.com', 'Owner').token;
     assert.equal((await req('POST', '/auth/google', owner, { body: { role: 'admin', departmentId: psy } })).status, 201);
     fresh.prepare('UPDATE users SET department_id = NULL WHERE is_super = 1').run();
 
@@ -742,10 +742,10 @@ test('main admin without a home department: every department can be deleted', as
 });
 
 test('anyone can register without a department and explore every department', async () => {
-  const sb = fakeSupabaseAuth();
+  const fb = fakeFirebase();
   const fresh = openTestDb();
   seedDepartments(fresh);
-  const srv = createApp(fresh, { auth: sb, logRequests: false }).listen(0, '127.0.0.1');
+  const srv = createApp(fresh, { firebase: fb, logRequests: false }).listen(0, '127.0.0.1');
   await new Promise((r) => srv.once('listening', r));
   const url = `http://127.0.0.1:${srv.address().port}/api`;
   const req = (method, p, token, body) => fetch(url + p, {
@@ -757,7 +757,7 @@ test('anyone can register without a department and explore every department', as
     const reg = await req('POST', '/auth/register', null, { name: 'New One', email: 'new@x.edu', password: 'secret1' });
     assert.equal(reg.status, 201, JSON.stringify(reg.body));
     assert.equal(reg.body.user.departmentId, null);
-    const tok = sb.signIn('new@x.edu', 'secret1').token;
+    const tok = fb.signIn('new@x.edu', 'secret1').token;
     const s = await req('POST', '/auth/session', tok, {});
     assert.equal(s.status, 200);
     assert.equal(s.body.user.role, 'student');
@@ -798,10 +798,10 @@ test('anyone can register without a department and explore every department', as
 });
 
 test('main admin makes a registered account a department admin, and removes it', async () => {
-  const sb = fakeSupabaseAuth();
+  const fb = fakeFirebase();
   const fresh = openTestDb();
   seedDepartments(fresh);
-  const srv = createApp(fresh, { auth: sb, logRequests: false }).listen(0, '127.0.0.1');
+  const srv = createApp(fresh, { firebase: fb, logRequests: false }).listen(0, '127.0.0.1');
   await new Promise((r) => srv.once('listening', r));
   const url = `http://127.0.0.1:${srv.address().port}/api`;
   const req = (method, p, token, body) => fetch(url + p, {
@@ -811,13 +811,13 @@ test('main admin makes a registered account a department admin, and removes it',
   }).then(async (r) => ({ status: r.status, body: r.status === 204 ? null : await r.json() }));
   try {
     const psy = fresh.prepare("SELECT id FROM departments WHERE code = 'PSY'").get().id;
-    const owner = sb.signInWithGoogle('owner@gmail.com', 'Owner').token;
+    const owner = fb.signInWithGoogle('owner@gmail.com', 'Owner').token;
     await req('POST', '/auth/google', owner, { role: 'admin', departmentId: psy });
     const cse = (await req('POST', '/departments', owner, { code: 'CSE', name: 'Computer Science', faculty: '' })).body.id;
 
     // Someone registers on the general page (no department).
     await req('POST', '/auth/register', null, { name: 'Rafi', email: 'rafi@x.edu', password: 'secret1' });
-    let tok = sb.signIn('rafi@x.edu', 'secret1').token;
+    let tok = fb.signIn('rafi@x.edu', 'secret1').token;
     assert.equal((await req('POST', '/courses', tok, { code: 'CSE 101', title: 'Intro', credit: 3, semester: 1 })).status, 400);
 
     // Main admin: make that account CSE's admin — email only.
@@ -831,7 +831,7 @@ test('main admin makes a registered account a department admin, and removes it',
 
     // After logging in again: full control of CSE only.
     await new Promise((r) => setTimeout(r, 1100)); // a new login time
-    tok = sb.signIn('rafi@x.edu', 'secret1').token;
+    tok = fb.signIn('rafi@x.edu', 'secret1').token;
     const s = await req('POST', '/auth/session', tok, {});
     assert.equal(s.body.user.role, 'admin');
     assert.equal(s.body.user.department.code, 'CSE');
@@ -863,7 +863,7 @@ test('main admin makes a registered account a department admin, and removes it',
     const userId = made.body.id;
     assert.equal((await req('DELETE', `/departments/${cse}/admins/${userId}`, owner)).status, 204);
     await new Promise((r) => setTimeout(r, 1100));
-    tok = sb.signIn('rafi@x.edu', 'secret1').token;
+    tok = fb.signIn('rafi@x.edu', 'secret1').token;
     assert.equal((await req('POST', '/auth/session', tok, {})).body.user.role, 'student');
     assert.equal((await req('POST', '/courses', tok, { code: 'CSE 102', title: 'X', credit: 3, semester: 1 })).status, 403);
     assert.equal((await req('GET', `/departments/${cse}/admins`, owner)).body.length, 0);
@@ -874,10 +874,10 @@ test('main admin makes a registered account a department admin, and removes it',
 });
 
 test('central_admin lists all users, changes roles/departments, and toggles access', async () => {
-  const sb = fakeSupabaseAuth();
+  const fb = fakeFirebase();
   const fresh = openTestDb();
   seedDepartments(fresh);
-  const srv = createApp(fresh, { auth: sb, logRequests: false }).listen(0, '127.0.0.1');
+  const srv = createApp(fresh, { firebase: fb, logRequests: false }).listen(0, '127.0.0.1');
   await new Promise((r) => srv.once('listening', r));
   const url = `http://127.0.0.1:${srv.address().port}/api`;
   const req = (method, p, token, body) => fetch(url + p, {
@@ -886,7 +886,7 @@ test('central_admin lists all users, changes roles/departments, and toggles acce
     body: body === undefined ? undefined : JSON.stringify(body),
   }).then(async (r) => ({ status: r.status, body: r.status === 204 ? null : await r.json() }));
   try {
-    const owner = sb.signInWithGoogle('owner@uni.edu', 'Owner').token;
+    const owner = fb.signInWithGoogle('owner@uni.edu', 'Owner').token;
     await req('POST', '/auth/google', owner, { role: 'admin' });
     // Clear owner's department to act strictly as university-wide central_admin.
     fresh.prepare('UPDATE users SET department_id = NULL WHERE email = ?').run('owner@uni.edu');
@@ -931,124 +931,57 @@ test('central_admin lists all users, changes roles/departments, and toggles acce
   }
 });
 
-test('supabase_auth derives project URL and verifies ES256 JWKS and HS256 JWTs', async () => {
-  assert.equal(
-    deriveSupabaseUrl('postgresql://postgres.rpsokyjltxzqguthkbnd:pw@aws-1-ap-southeast-2.pooler.supabase.com:5432/postgres'),
-    'https://rpsokyjltxzqguthkbnd.supabase.co',
-  );
-  assert.equal(
-    deriveSupabaseUrl('postgresql://postgres:pw@db.myprojref1234.supabase.co:5432/postgres'),
-    'https://myprojref1234.supabase.co',
-  );
-
-  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k-test-1', use: 'sig', alg: 'ES256' };
-  const supabaseUrl = 'https://rpsokyjltxzqguthkbnd.supabase.co';
-
-  const verifier = createSupabaseAuth(
-    { url: `${supabaseUrl}/rest/v1/`, anonKey: 'anon-key', jwtSecret: 'hs-secret-key' },
+test('POST /auth/google assigns studentId and firebase verifies RS256 ID tokens', async () => {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  // Note: jsonwebtoken accepts SPKI PEM public keys as well as X.509 certs; test the verifier interface cleanly.
+  const spki = publicKey.export({ format: 'pem', type: 'spki' });
+  const projectId = 'versity-management-ecad3';
+  const verifier = createFirebase(
+    { projectId, apiKey: 'test-api-key' },
     {
-      fetchImpl: async (reqUrl) => {
-        if (reqUrl === `${supabaseUrl}/auth/v1/.well-known/jwks.json`) {
-          return { ok: true, status: 200, json: async () => ({ keys: [jwk] }) };
-        }
-        throw new Error(`Unexpected URL: ${reqUrl}`);
-      },
+      fetchImpl: async () => ({
+        ok: true,
+        headers: new Headers({ 'cache-control': 'max-age=3600' }),
+        json: async () => ({ 'kid-1': spki }),
+      }),
     },
   );
-
-  const esToken = jwt.sign(
+  const idToken = jwt.sign(
     {
-      sub: 'uuid-es-1',
-      email: 'Student@Psy.Edu',
-      app_metadata: { provider: 'google' },
-      user_metadata: { full_name: 'Nusrat Jahan' },
+      sub: 'fb-uid-1',
+      email: 'student@psy.edu',
+      email_verified: true,
+      name: 'Nusrat Jahan',
+      auth_time: 1700000000,
+      firebase: { sign_in_provider: 'google.com' },
     },
     privateKey,
-    {
-      algorithm: 'ES256',
-      keyid: 'k-test-1',
-      issuer: `${supabaseUrl}/auth/v1`,
-      audience: 'authenticated',
-      expiresIn: '1h',
-    },
+    { algorithm: 'RS256', keyid: 'kid-1', audience: projectId, issuer: `https://securetoken.google.com/${projectId}`, expiresIn: '1h' },
   );
-  const claims = await verifier.verifyIdToken(esToken);
-  assert.equal(claims.uid, 'uuid-es-1');
+  const claims = await verifier.verifyIdToken(idToken);
+  assert.equal(claims.uid, 'fb-uid-1');
   assert.equal(claims.email, 'student@psy.edu');
   assert.equal(claims.emailVerified, true);
-  assert.equal(claims.name, 'Nusrat Jahan');
-  assert.equal(claims.provider, 'google');
+  assert.equal(claims.provider, 'google.com');
 
-  const hsToken = jwt.sign(
-    { sub: 'uuid-hs-1', email: 'hs@psy.edu', email_verified: true },
-    'hs-secret-key',
-    {
-      algorithm: 'HS256',
-      issuer: `${supabaseUrl}/auth/v1`,
-      audience: 'authenticated',
-      expiresIn: '1h',
-    },
-  );
-  const hsClaims = await verifier.verifyIdToken(hsToken);
-  assert.equal(hsClaims.uid, 'uuid-hs-1');
-  assert.equal(hsClaims.emailVerified, true);
-
-  await assert.rejects(() => verifier.verifyIdToken(`${esToken.slice(0, -4)}xxxx`), /Invalid or expired/);
-});
-
-test('POST /auth/complete-signup creates OTP-verified student account and sb_secret avoids Bearer header', async () => {
-  const supabaseUrl = 'https://rpsokyjltxzqguthkbnd.supabase.co';
-  let capturedHeaders = null;
-  const secretClient = createSupabaseAuth(
-    { url: supabaseUrl, serviceRoleKey: 'sb_secret_test_opaque_key' },
-    {
-      fetchImpl: async (_url, opts) => {
-        capturedHeaders = opts.headers;
-        return {
-          ok: true,
-          status: 200,
-          text: async () => JSON.stringify({ id: 'uid-secret-1' }),
-        };
-      },
-    },
-  );
-  const createdUid = await secretClient.createUser({
-    email: 'secret@psy.edu',
-    password: 'password1',
-    displayName: 'Secret User',
-  });
-  assert.equal(createdUid, 'uid-secret-1');
-  assert.equal(capturedHeaders.apikey, 'sb_secret_test_opaque_key');
-  assert.equal(capturedHeaders.Authorization, undefined);
-
-  const sb = fakeSupabaseAuth();
+  const fb = fakeFirebase();
   const fresh = openTestDb();
   seedDepartments(fresh);
-  const srv = createApp(fresh, { auth: sb, logRequests: false }).listen(0, '127.0.0.1');
+  const srv = createApp(fresh, { firebase: fb, logRequests: false }).listen(0, '127.0.0.1');
   await new Promise((r) => srv.once('listening', r));
   const url = `http://127.0.0.1:${srv.address().port}/api`;
   try {
     const psy = fresh.prepare("SELECT id FROM departments WHERE code = 'PSY'").get().id;
-    const tok = sb.signInWithGoogle('otpuser@psy.edu', 'OTP User').token;
-    const res = await fetch(`${url}/auth/complete-signup`, {
+    const tok = fb.signInWithGoogle('googlestu@psy.edu', 'Google Student').token;
+    const res = await fetch(`${url}/auth/google`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${tok}` },
-      body: JSON.stringify({ role: 'student', name: 'OTP Student', departmentId: psy }),
+      body: JSON.stringify({ role: 'student', name: 'Google Student', departmentId: psy }),
     }).then(async (r) => ({ status: r.status, body: await r.json() }));
     assert.equal(res.status, 201);
     assert.equal(res.body.user.role, 'student');
-    assert.equal(res.body.user.name, 'OTP Student');
     assert.equal(res.body.user.departmentId, psy);
     assert.match(res.body.user.studentId, /^STU-\d{4}-/);
-
-    const again = await fetch(`${url}/auth/complete-signup`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${tok}` },
-      body: JSON.stringify({ role: 'student' }),
-    }).then(async (r) => ({ status: r.status, body: await r.json() }));
-    assert.equal(again.status, 200);
-    assert.equal(again.body.user.id, res.body.user.id);
   } finally {
     srv.close();
     fresh.close();

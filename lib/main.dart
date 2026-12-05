@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:ui';
 
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app.dart';
@@ -38,8 +38,8 @@ Future<void> main() async {
       if (message != null) log.info('print', message);
     };
 
-    // Login is Supabase Auth; data lives on the EduTrack server
-    // (see backend/). The phone keeps the Supabase session and an offline
+    // Login is Firebase Authentication; data lives on the EduTrack server
+    // (see backend/). The phone keeps the Firebase login and an offline
     // copy of the lists.
     final store = await SharedPrefsStore.create();
     log.attach(store);
@@ -55,20 +55,10 @@ Future<void> main() async {
     );
     log.info('Config', 'Server address: ${client.baseUrl}');
 
-    if (SupabaseConfig.isConfigured) {
-      try {
-        await Supabase.initialize(
-          url: SupabaseConfig.url,
-          publishableKey: SupabaseConfig.publishableKey,
-        );
-      } catch (e, st) {
-        log.error('Supabase', 'Auth init failed: $e\n${_stack(st)}');
-      }
-    } else {
-      log.warn(
-        'Supabase',
-        'SUPABASE_ANON_KEY is empty; Supabase Auth client is inactive.',
-      );
+    try {
+      await Firebase.initializeApp(options: FirebaseConfig.options);
+    } catch (e, st) {
+      log.error('Firebase', 'Init failed: $e\n${_stack(st)}');
     }
 
     final notifications = LocalNotificationService();
@@ -84,7 +74,7 @@ Future<void> main() async {
         api: EduTrackApi(client),
         repositories: AppRepositories.api(client, cache: store),
         notifications: notifications,
-        login: SupabaseLoginService(),
+        login: FirebaseLoginService(),
       ),
     );
   }, (error, stack) => log.error('Crash', '$error\n${_stack(stack)}'));

@@ -5,47 +5,47 @@ const { tx } = require('./db');
 
 const ROLES = ['admin', 'teacher', 'student'];
 
-/** Old (pre-Supabase Auth) password check — only used to move old accounts over. */
+/** Old (pre-Firebase) password check — only used to move old accounts over. */
 function checkPassword(password, hash) {
   return Boolean(hash) && bcrypt.compareSync(password, hash);
 }
 
 /**
- * Login accounts live in Supabase Authentication; the users table keeps
- * the EduTrack side (role, department, access) and links to Supabase Auth by
- * users.auth_uid. These helpers keep both in step.
+ * Login accounts live in Firebase Authentication; the users table keeps
+ * the EduTrack side (role, department, access) and links to Firebase by
+ * users.firebase_uid. These helpers keep both in step.
  */
-function accounts(db, authProvider) {
-  const byUid = db.prepare('SELECT id FROM users WHERE auth_uid = ?');
+function accounts(db, firebase) {
+  const byUid = db.prepare('SELECT id FROM users WHERE firebase_uid = ?');
 
-  /** Makes the Supabase Auth login. Returns { uid, reused }. */
+  /** Makes the Firebase login. Returns { uid, reused }. */
   async function createLogin({ email, password, name, isActive = true }) {
     try {
-      const uid = await authProvider.createUser({ email, password, displayName: name, disabled: !isActive });
+      const uid = await firebase.createUser({ email, password, displayName: name, disabled: !isActive });
       return { uid, reused: false };
     } catch (e) {
-      if (e.authCode !== 'EMAIL_EXISTS') throw e;
-      // Callers check the users table first, so this is a leftover auth
+      if (e.firebaseCode !== 'EMAIL_EXISTS') throw e;
+      // Callers check the users table first, so this is a leftover Firebase
       // login (deleted account, or someone signed up outside the app):
       // take it over with the password the admin chose.
-      const uid = await authProvider.findUidByEmail(email, password);
+      const uid = await firebase.findUidByEmail(email, password);
       if (uid && byUid.get(uid)) throw conflict('This email is already registered.');
       if (!uid) {
         throw conflict(
-          authProvider.canManage
+          firebase.canManage
             ? 'This email is already registered.'
-            : 'This email already has a Supabase Auth login with a different password. Use that password, or remove the login in Supabase Dashboard -> Authentication -> Users.',
+            : 'This email already has a Firebase login with a different password. Use that password, or remove the login in Firebase console -> Authentication.',
         );
       }
-      if (authProvider.canManage) {
-        await authProvider.updateUser(uid, { password, displayName: name, disabled: !isActive, revoke: true });
+      if (firebase.canManage) {
+        await firebase.updateUser(uid, { password, displayName: name, disabled: !isActive, revoke: true });
       }
       return { uid, reused: true };
     }
   }
 
   /**
-   * Creates the Supabase Auth login, then the users row (plus anything [inTx]
+   * Creates the Firebase login, then the users row (plus anything [inTx]
    * adds in the same transaction). Returns the new user id.
    */
   async function createAccount(
@@ -63,7 +63,7 @@ function accounts(db, authProvider) {
         db.prepare(
           `INSERT INTO users
              (id, department_id, name, email, password_hash, role, is_active, is_super, teacher_id,
-              auth_uid, student_id, semester, academic_session, phone, address, created_at)
+              firebase_uid, student_id, semester, academic_session, phone, address, created_at)
            VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           id, departmentId, name, email, role, isActive ? 1 : 0, isSuper ? 1 : 0, teacherId,
@@ -71,31 +71,31 @@ function accounts(db, authProvider) {
         );
       });
     } catch (e) {
-      if (!login.reused) await authProvider.deleteUser(login.uid).catch(() => {});
+      if (!login.reused) await firebase.deleteUser(login.uid).catch(() => {});
       throw e;
     }
     return id;
   }
 
   /**
-   * Updates the Supabase Auth login of [user] ({ email?, password?, name?, isActive? }).
+   * Updates the Firebase login of [user] ({ email?, password?, name?, isActive? }).
    * A new password or turning access off also ends the user's current
-   * sessions. Returns { authUid, validAfter } for the caller to save.
+   * sessions. Returns { firebaseUid, validAfter } for the caller to save.
    */
   async function updateLogin(user, { email, password, name, isActive }) {
     const revoke = Boolean(password) || (isActive === false && !!user.is_active);
     const validAfter = revoke ? Math.floor(Date.now() / 1000) : (user.tokens_valid_after ?? 0);
-    if (user.auth_uid) {
-      await authProvider.updateUser(user.auth_uid, {
+    if (user.firebase_uid) {
+      await firebase.updateUser(user.firebase_uid, {
         email: email && email.toLowerCase() !== user.email.toLowerCase() ? email : null,
         password: password || null,
         displayName: name ?? null,
         disabled: isActive == null ? null : !isActive,
         revoke,
       });
-      return { authUid: user.auth_uid, validAfter };
+      return { firebaseUid: user.firebase_uid, validAfter };
     }
-    // Old account not moved to Supabase Auth yet: a new password moves it now.
+    // Old account not moved to Firebase yet: a new password moves it now.
     if (password) {
       const login = await createLogin({
         email: email ?? user.email,
@@ -103,16 +103,16 @@ function accounts(db, authProvider) {
         name: name ?? user.name,
         isActive: isActive ?? !!user.is_active,
       });
-      return { authUid: login.uid, validAfter };
+      return { firebaseUid: login.uid, validAfter };
     }
-    return { authUid: null, validAfter };
+    return { firebaseUid: null, validAfter };
   }
 
-  /** Removes Supabase Auth logins (best effort — the users rows are already gone). */
+  /** Removes Firebase logins (best effort — the users rows are already gone). */
   async function deleteLogins(uids) {
     await Promise.all(
       uids.filter(Boolean).map((uid) =>
-        authProvider.deleteUser(uid).catch((e) => console.error(`Supabase Auth: could not delete ${uid}: ${e.message}`)),
+        firebase.deleteUser(uid).catch((e) => console.error(`Firebase: could not delete ${uid}: ${e.message}`)),
       ),
     );
   }
@@ -121,16 +121,16 @@ function accounts(db, authProvider) {
 }
 
 /**
- * Reads "Authorization: Bearer <Supabase access token>", verifies it with
- * Supabase Auth, and loads the EduTrack user linked to that login.
+ * Reads "Authorization: Bearer <Firebase ID token>", verifies it with
+ * Firebase, and loads the EduTrack user linked to that login.
  * The user is re-read on every request, so when Admin turns access off
  * (or changes the password) the app is logged out immediately.
  */
 /**
- * Only checks the Supabase Auth token and puts its claims in req.claims
+ * Only checks the Firebase ID token and puts its claims in req.claims
  * (no EduTrack account needed) — for Google sign-up.
  */
-function verifyLogin(authProvider) {
+function verifyLogin(firebase) {
   return async (req, _res, next) => {
     const header = req.get('authorization') ?? '';
     const [scheme, token] = header.split(' ');
@@ -138,7 +138,7 @@ function verifyLogin(authProvider) {
       return next(new HttpError(401, 'Please log in.'));
     }
     try {
-      req.claims = await authProvider.verifyIdToken(token);
+      req.claims = await firebase.verifyIdToken(token);
       next();
     } catch (e) {
       if (e instanceof HttpError) return next(e);
@@ -148,10 +148,10 @@ function verifyLogin(authProvider) {
   };
 }
 
-function authenticate(db, authProvider) {
-  const findUser = db.prepare('SELECT * FROM users WHERE auth_uid = ?');
+function authenticate(db, firebase) {
+  const findUser = db.prepare('SELECT * FROM users WHERE firebase_uid = ?');
   const findDept = db.prepare('SELECT id FROM departments WHERE id = ?');
-  const verify = verifyLogin(authProvider);
+  const verify = verifyLogin(firebase);
   return (req, res, next) => verify(req, res, (err) => {
     if (err) return next(err);
     const claims = req.claims;
@@ -179,16 +179,16 @@ function authenticate(db, authProvider) {
 const NO_ACCOUNT = 'This login has no EduTrack account. Please contact the admin.';
 
 /**
- * A Google login (verified email) for an account that has no Supabase Auth
- * login linked yet (made before Supabase Auth): link it now. Returns the user
+ * A Google login (verified email) for an account that has no Firebase
+ * login linked yet (made before Firebase): link it now. Returns the user
  * or undefined.
  */
 function linkByEmail(db, claims) {
   if (!claims.email || !claims.emailVerified) return undefined;
-  const user = db.prepare('SELECT * FROM users WHERE email = ? AND auth_uid IS NULL').get(claims.email);
+  const user = db.prepare('SELECT * FROM users WHERE email = ? AND firebase_uid IS NULL').get(claims.email);
   if (!user) return undefined;
-  db.prepare("UPDATE users SET auth_uid = ?, password_hash = '' WHERE id = ?").run(claims.uid, user.id);
-  return { ...user, auth_uid: claims.uid, password_hash: '' };
+  db.prepare("UPDATE users SET firebase_uid = ?, password_hash = '' WHERE id = ?").run(claims.uid, user.id);
+  return { ...user, firebase_uid: claims.uid, password_hash: '' };
 }
 
 /** Only the university-wide main admin. */

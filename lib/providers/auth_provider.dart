@@ -12,27 +12,7 @@ import '../data/models/department.dart';
 import '../data/models/user_role.dart';
 import '../data/services/edutrack_api.dart';
 
-/// Pending account details carried from sign-up or unverified sign-in into
-/// [OtpVerificationScreen].
-class OtpVerificationRequest {
-  const OtpVerificationRequest({
-    required this.email,
-    this.password,
-    this.name,
-    this.role,
-    this.departmentId,
-    this.isInitialSetup = false,
-  });
-
-  final String email;
-  final String? password;
-  final String? name;
-  final UserRole? role;
-  final int? departmentId;
-  final bool isInitialSetup;
-}
-
-/// Who is logged in. The login itself is Supabase Auth
+/// Who is logged in. The login itself is Firebase Authentication
 /// ([LoginService]); the EduTrack server gives the role and department.
 /// Logs the user out as soon as the server says the login is no longer
 /// valid (Admin turned access off, deleted the account, or changed the
@@ -133,7 +113,7 @@ class AuthProvider extends ChangeNotifier {
     await store.remove(_oldTokenKey);
     final saved = store.getString(_userKey);
     if (saved != null && !login.hasSession) {
-      // Saved from before Supabase Auth, or signed out: log in again.
+      // Saved from before Firebase, or signed out: log in again.
       await store.remove(_userKey);
       await store.remove(_actingKey);
     } else if (saved != null) {
@@ -224,9 +204,9 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  /// Supabase Auth sign-in, then the server checks role + department.
+  /// Firebase sign-in, then the server checks role + department.
   /// Without [role] the server's role for this account is used.
-  /// An account made before Supabase Auth is moved over on its first login.
+  /// An account made before Firebase is moved over on its first login.
   Future<AppUser> signIn({
     required String email,
     required String password,
@@ -246,44 +226,10 @@ class AuthProvider extends ChangeNotifier {
     }
     // Without a role the account's own department is used, so nothing
     // has to be chosen before logging in.
-    try {
-      return await _openSession(
-        role: role,
-        departmentId: role == null ? null : _selected?.id,
-        signOutOnFailure: false,
-      );
-    } on ApiException catch (e) {
-      // If the user confirmed their email via Supabase's clickable email link
-      // instead of typing the OTP in-app, their Supabase session is verified
-      // even though `public.users` has no EduTrack row yet. Auto-complete the
-      // backend signup once before rejecting.
-      final missingAccount =
-          e.statusCode == 401 &&
-          e.message.toLowerCase().contains('no edutrack account');
-      final canAutoProvision =
-          role == null ||
-          role == UserRole.student ||
-          (role == UserRole.admin && _needsSetup);
-      if (missingAccount && canAutoProvision && login.isCurrentUserConfirmed) {
-        final targetRole = role ?? UserRole.student;
-        final deptId = targetRole == UserRole.student
-            ? _selected?.id
-            : (_selected ?? _departments.firstOrNull)?.id;
-        return _finishVerifiedSignup(
-          role: targetRole,
-          name: login.currentUserName,
-          departmentId: deptId,
-          refreshSetupState: targetRole == UserRole.admin && _needsSetup,
-        );
-      }
-      client.tokenProvider = null;
-      await login.signOut();
-      rethrow;
-    } catch (_) {
-      client.tokenProvider = null;
-      await login.signOut();
-      rethrow;
-    }
+    return _openSession(
+      role: role,
+      departmentId: role == null ? null : _selected?.id,
+    );
   }
 
   /// "Continue with Google". Returns null when the user closed the Google
@@ -334,118 +280,42 @@ class AuthProvider extends ChangeNotifier {
     return user;
   }
 
-  /// Creates a Supabase Auth student account. Returns `null` when Supabase sent
-  /// an email OTP (the caller should navigate to OTP verification), or the
-  /// signed-in [AppUser] if auto-confirmed without OTP.
-  Future<AppUser?> registerStudent({
+  /// Creates a Firebase + Postgres student account and signs in.
+  Future<AppUser> registerStudent({
     required String name,
     required String email,
     required String password,
     int? departmentId,
   }) async {
-    final needsOtp = await login.signUp(
+    await api.registerStudent(
       name: name,
       email: email,
       password: password,
-    );
-    if (needsOtp) return null;
-    return _finishVerifiedSignup(
-      role: UserRole.student,
-      name: name,
       departmentId: departmentId,
     );
+    await login.signIn(email, password);
+    return _openSession(role: UserRole.student, departmentId: departmentId);
   }
 
-  /// First-time setup: creates the university's main admin. Returns `false`
-  /// when Supabase sent an email OTP (navigate to OTP verification), or `true`
-  /// when completed immediately.
-  Future<bool> createFirstAdmin({
+  /// First-time setup: creates the university's main admin and logs in.
+  Future<void> createFirstAdmin({
     required String name,
     required String email,
     required String password,
     required int departmentId,
   }) async {
-    final needsOtp = await login.signUp(
+    await api.setupAdmin(
       name: name,
       email: email,
       password: password,
-    );
-    if (needsOtp) return false;
-    await _finishVerifiedSignup(
-      role: UserRole.admin,
-      name: name,
       departmentId: departmentId,
-      refreshSetupState: true,
     );
-    return true;
+    await login.signIn(email, password);
+    await _openSession(role: UserRole.admin, departmentId: departmentId);
+    await refreshStatus();
   }
 
-  /// Verifies the email OTP code, ensures the backend EduTrack account exists,
-  /// and opens the signed-in session.
-  Future<AppUser> verifySignupOtp({
-    required OtpVerificationRequest request,
-    required String token,
-  }) async {
-    await login.verifyEmailOtp(email: request.email, token: token);
-    return _finishVerifiedSignup(
-      role: request.role,
-      name: request.name,
-      departmentId: request.departmentId,
-      refreshSetupState: request.isInitialSetup || _needsSetup,
-    );
-  }
-
-  /// Finishes signup when the user verified their email by clicking Supabase's
-  /// confirmation link instead of entering an OTP code in-app.
-  Future<AppUser> completeVerifiedLinkSignup({
-    required OtpVerificationRequest request,
-  }) async {
-    if (!login.hasSession || !login.isCurrentUserConfirmed) {
-      final password = request.password;
-      if (password == null || password.isEmpty) {
-        throw const LoginException(
-          'email_not_confirmed',
-          'After clicking the confirmation link, go back and sign in with your email and password.',
-        );
-      }
-      await login.signIn(request.email, password);
-    }
-    return _finishVerifiedSignup(
-      role: request.role,
-      name: request.name ?? login.currentUserName,
-      departmentId: request.departmentId,
-      refreshSetupState: request.isInitialSetup || _needsSetup,
-    );
-  }
-
-  /// Re-sends the sign-up confirmation OTP to [email].
-  Future<void> resendSignupOtp(String email) =>
-      login.resendEmailOtp(email: email);
-
-  Future<AppUser> _finishVerifiedSignup({
-    required UserRole? role,
-    String? name,
-    int? departmentId,
-    bool refreshSetupState = false,
-  }) async {
-    client.tokenProvider = login.idToken;
-    try {
-      await api.completeSignup(
-        role: role ?? UserRole.student,
-        name: name,
-        departmentId: departmentId,
-      );
-    } catch (_) {
-      client.tokenProvider = null;
-      await login.signOut();
-      rethrow;
-    }
-    final user = await _openSession(role: role, departmentId: departmentId);
-    if (refreshSetupState) await refreshStatus();
-    return user;
-  }
-
-  /// Through Supabase Auth: checks the current password first.
+  /// Through Firebase Auth: checks the current password first.
   Future<void> changePassword(String current, String next) =>
       login.changePassword(current, next);
 
@@ -481,7 +351,7 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    // End the Supabase Auth login first, so nothing can use it meanwhile.
+    // End the Firebase login first, so nothing can use it meanwhile.
     final signOut = login.signOut();
     _user = null;
     _acting = null;
@@ -498,13 +368,9 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  /// After Supabase Auth sign-in: the server confirms role + department.
-  /// If it refuses and [signOutOnFailure] is true, the Supabase session is ended again.
-  Future<AppUser> _openSession({
-    UserRole? role,
-    int? departmentId,
-    bool signOutOnFailure = true,
-  }) async {
+  /// After Firebase sign-in: the server confirms role + department.
+  /// If it refuses, the Firebase login is ended again.
+  Future<AppUser> _openSession({UserRole? role, int? departmentId}) async {
     final provider = login.idToken;
     client.tokenProvider = provider;
     final AppUser user;
@@ -517,12 +383,10 @@ class AuthProvider extends ChangeNotifier {
         );
       }
     } catch (_) {
-      if (signOutOnFailure) {
-        if (identical(client.tokenProvider, provider)) {
-          client.tokenProvider = null;
-        }
-        await login.signOut();
+      if (identical(client.tokenProvider, provider)) {
+        client.tokenProvider = null;
       }
+      await login.signOut();
       rethrow;
     }
     _isOffline = false;

@@ -1,10 +1,6 @@
-import 'dart:convert';
-
+import 'package:firebase_auth/firebase_auth.dart' hide AuthProvider;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_sign_in/google_sign_in.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:student_management_app/core/errors/app_exception.dart';
 import 'package:student_management_app/core/services/key_value_store.dart';
 import 'package:student_management_app/core/services/login_service.dart';
@@ -38,7 +34,7 @@ void main() {
     );
   });
 
-  group('AuthProvider (Supabase login)', () {
+  group('AuthProvider (Firebase login)', () {
     test(
       'Continue with Google: student account in the chosen department',
       () async {
@@ -93,7 +89,7 @@ void main() {
       );
     });
 
-    test('login sends the Supabase access token as Bearer', () async {
+    test('login sends the Firebase ID token as Bearer', () async {
       await auth.signIn(
         email: 'rahima@psy.edu',
         password: 'teach123',
@@ -101,7 +97,7 @@ void main() {
       );
       expect(auth.currentUser!.role, UserRole.teacher);
       expect(auth.currentUser!.department!.code, 'PSY');
-      expect(server.login.token, startsWith('sb-'));
+      expect(server.login.token, startsWith('fb-'));
 
       await auth.api.me();
       expect(
@@ -125,7 +121,7 @@ void main() {
           ),
         ),
       );
-      // Supabase Auth said no, so the app asked the server to move an old account.
+      // Firebase said no, so the app asked the server to move an old account.
       expect(server.requests.last.url.path, '/api/auth/migrate');
       await expectLater(
         auth.signIn(
@@ -136,7 +132,7 @@ void main() {
         throwsA(isA<ApiException>().having((e) => e.statusCode, 'status', 403)),
       );
       expect(auth.isLoggedIn, isFalse);
-      // Wrong role: the Supabase session is ended again.
+      // Wrong role: the Firebase login is ended again.
       expect(server.login.hasSession, isFalse);
     });
 
@@ -459,24 +455,14 @@ void main() {
     expect(restored.isActive, isTrue);
   });
 
-  group('SupabaseLoginService', () {
-    String fakeJwt(int expSeconds) {
-      String b64(Object obj) =>
-          base64Url.encode(utf8.encode(jsonEncode(obj))).replaceAll('=', '');
-      return '${b64({'alg': 'HS256', 'typ': 'JWT'})}'
-          '.${b64({'sub': 'sb-u1', 'exp': expSeconds})}'
-          '.sig';
-    }
-
-    test('fails gracefully when Supabase is not initialized', () async {
-      expect(SupabaseConfig.url, 'https://rpsokyjltxzqguthkbnd.supabase.co');
+  group('FirebaseLoginService', () {
+    test('fails gracefully when Firebase is not initialized', () async {
+      expect(FirebaseConfig.options.projectId, 'versity-management-ecad3');
       expect(
-        SupabaseConfig.normalizeUrl(
-          'https://rpsokyjltxzqguthkbnd.supabase.co/rest/v1/',
-        ),
-        'https://rpsokyjltxzqguthkbnd.supabase.co',
+        FirebaseConfig.googleWebClientId,
+        contains('.apps.googleusercontent.com'),
       );
-      final service = SupabaseLoginService();
+      final service = FirebaseLoginService.test();
       expect(service.hasSession, isFalse);
       expect(await service.idToken(), isNull);
       await expectLater(
@@ -485,63 +471,17 @@ void main() {
           isA<LoginException>().having(
             (e) => e.code,
             'code',
-            'supabase-not-configured',
+            'firebase-not-initialized',
           ),
         ),
       );
     });
 
     test(
-      'signs in, returns access token, maps invalid credentials, and signs out',
+      'signs in, returns ID token, maps invalid credentials, and signs out',
       () async {
-        final exp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600;
-        final token = fakeJwt(exp);
-        final client = GoTrueClient(
-          url: 'https://rpsokyjltxzqguthkbnd.supabase.co/auth/v1',
-          autoRefreshToken: false,
-          httpClient: MockClient((request) async {
-            if (request.url.path.endsWith('/token') &&
-                request.url.queryParameters['grant_type'] == 'password') {
-              final body = jsonDecode(request.body) as Map<String, dynamic>;
-              if (body['password'] == 'secret1') {
-                return http.Response(
-                  jsonEncode({
-                    'access_token': token,
-                    'token_type': 'bearer',
-                    'expires_in': 3600,
-                    'refresh_token': 'refresh-1',
-                    'user': {
-                      'id': 'sb-u1',
-                      'aud': 'authenticated',
-                      'email': 'stu@psy.edu',
-                      'created_at': '2026-01-01T00:00:00Z',
-                      'app_metadata': {
-                        'provider': 'email',
-                        'providers': ['email'],
-                      },
-                    },
-                  }),
-                  200,
-                  headers: {'content-type': 'application/json'},
-                );
-              }
-              return http.Response(
-                jsonEncode({
-                  'error_code': 'invalid_credentials',
-                  'msg': 'Invalid login credentials',
-                }),
-                400,
-                headers: {'content-type': 'application/json'},
-              );
-            }
-            if (request.url.path.endsWith('/logout')) {
-              return http.Response('', 204);
-            }
-            return http.Response('{}', 404);
-          }),
-        );
-
-        final service = SupabaseLoginService(client);
+        final fakeAuth = _FakeFirebaseAuth();
+        final service = FirebaseLoginService(fakeAuth);
         expect(service.hasSession, isFalse);
 
         await expectLater(
@@ -559,154 +499,23 @@ void main() {
 
         await service.signIn('stu@psy.edu', 'secret1');
         expect(service.hasSession, isTrue);
-        expect(await service.idToken(), token);
+        expect(await service.idToken(), 'fb-token-1');
 
         await service.signOut();
         expect(service.hasSession, isFalse);
-        client.dispose();
       },
     );
 
-    test('signUp returns OTP requirement, verifyEmailOtp establishes session, and resend works', () async {
-      final exp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600;
-      final token = fakeJwt(exp);
-      var resendCalls = 0;
-      final client = GoTrueClient(
-        url: 'https://rpsokyjltxzqguthkbnd.supabase.co/auth/v1',
-        autoRefreshToken: false,
-        asyncStorage: _MemoryGotrueStorage(),
-        httpClient: MockClient((request) async {
-          if (request.url.path.endsWith('/signup')) {
-            final body = jsonDecode(request.body) as Map<String, dynamic>;
-            if (body['email'] == 'existing@psy.edu') {
-              return http.Response(
-                jsonEncode({
-                  'id': 'sb-dup',
-                  'aud': 'authenticated',
-                  'email': 'existing@psy.edu',
-                  'created_at': '2026-01-01T00:00:00Z',
-                  'identities': [],
-                }),
-                200,
-                headers: {'content-type': 'application/json'},
-              );
-            }
-            return http.Response(
-              jsonEncode({
-                'id': 'sb-new-1',
-                'aud': 'authenticated',
-                'email': body['email'],
-                'created_at': '2026-01-01T00:00:00Z',
-                'identities': [
-                  {
-                    'id': 'id-1',
-                    'user_id': 'sb-new-1',
-                    'provider': 'email',
-                    'identity_data': {'email': body['email']},
-                  },
-                ],
-              }),
-              200,
-              headers: {'content-type': 'application/json'},
-            );
-          }
-          if (request.url.path.endsWith('/resend')) {
-            resendCalls++;
-            return http.Response(
-              jsonEncode({'message_id': 'msg-1'}),
-              200,
-              headers: {'content-type': 'application/json'},
-            );
-          }
-          if (request.url.path.endsWith('/verify')) {
-            final body = jsonDecode(request.body) as Map<String, dynamic>;
-            if (body['token'] == '123456') {
-              return http.Response(
-                jsonEncode({
-                  'access_token': token,
-                  'token_type': 'bearer',
-                  'expires_in': 3600,
-                  'refresh_token': 'ref-otp',
-                  'user': {
-                    'id': 'sb-new-1',
-                    'aud': 'authenticated',
-                    'email': body['email'],
-                    'created_at': '2026-01-01T00:00:00Z',
-                    'app_metadata': {'provider': 'email'},
-                  },
-                }),
-                200,
-                headers: {'content-type': 'application/json'},
-              );
-            }
-            return http.Response(
-              jsonEncode({
-                'error_code': 'otp_expired',
-                'msg': 'Token has expired or is invalid',
-              }),
-              403,
-              headers: {'content-type': 'application/json'},
-            );
-          }
-          return http.Response('{}', 404);
-        }),
-      );
-
-      final service = SupabaseLoginService(client);
-      await expectLater(
-        service.signUp(
-          name: 'Existing',
-          email: 'existing@psy.edu',
-          password: 'password1',
-        ),
-        throwsA(
-          isA<LoginException>().having(
-            (e) => e.code,
-            'code',
-            'user_already_exists',
-          ),
-        ),
-      );
-
-      final needsOtp = await service.signUp(
-        name: 'Tariqul',
-        email: 'tariq@psy.edu',
-        password: 'password1',
-      );
-      expect(needsOtp, isTrue);
-      expect(service.hasSession, isFalse);
-
-      await service.resendEmailOtp(email: 'tariq@psy.edu');
-      expect(resendCalls, 1);
-
-      await expectLater(
-        service.verifyEmailOtp(email: 'tariq@psy.edu', token: '000000'),
-        throwsA(
-          isA<LoginException>().having((e) => e.code, 'code', 'otp_expired'),
-        ),
-      );
-
-      await service.verifyEmailOtp(email: 'tariq@psy.edu', token: '123456');
-      expect(service.hasSession, isTrue);
-      expect(await service.idToken(), token);
-      client.dispose();
-    });
-
-    test('falls back to browser OAuth on native failure and stays canceled when user cancels', () async {
-      final client = GoTrueClient(
-        url: 'https://rpsokyjltxzqguthkbnd.supabase.co/auth/v1',
-        autoRefreshToken: false,
-        asyncStorage: _MemoryGotrueStorage(),
-        httpClient: MockClient((_) async => http.Response('{}', 200)),
-      );
+    test('falls back to Firebase OAuth provider on native failure and stays canceled when user cancels', () async {
+      final fakeAuth = _FakeFirebaseAuth();
       var fallbackCalls = 0;
-      final fallbackService = SupabaseLoginService.test(
-        auth: client,
+      final fallbackService = FirebaseLoginService.test(
+        auth: fakeAuth,
         nativeGoogleIdToken: () async => throw const GoogleSignInException(
           code: GoogleSignInExceptionCode.unknownError,
           description: 'No credential available',
         ),
-        oauthFallback: (_) async {
+        providerFallback: (_) async {
           fallbackCalls++;
           return true;
         },
@@ -715,160 +524,77 @@ void main() {
       expect(fallbackCalls, 1);
 
       var canceledFallbackCalls = 0;
-      final canceledService = SupabaseLoginService.test(
-        auth: client,
+      final canceledService = FirebaseLoginService.test(
+        auth: fakeAuth,
         nativeGoogleIdToken: () async => throw const GoogleSignInException(
           code: GoogleSignInExceptionCode.canceled,
         ),
-        oauthFallback: (_) async {
+        providerFallback: (_) async {
           canceledFallbackCalls++;
           return true;
         },
       );
       expect(await canceledService.signInWithGoogle(), isFalse);
       expect(canceledFallbackCalls, 0);
-      client.dispose();
     });
-
-    test(
-      'falls back to browser OAuth on native failure and stays canceled when user cancels',
-      () async {
-        final client = GoTrueClient(
-          url: 'https://rpsokyjltxzqguthkbnd.supabase.co/auth/v1',
-          autoRefreshToken: false,
-          asyncStorage: _MemoryGotrueStorage(),
-          httpClient: MockClient((_) async => http.Response('{}', 200)),
-        );
-        var fallbackCalls = 0;
-        final fallbackService = SupabaseLoginService.test(
-          auth: client,
-          nativeGoogleIdToken: () async => throw const GoogleSignInException(
-            code: GoogleSignInExceptionCode.unknownError,
-            description: 'No credential available',
-          ),
-          oauthFallback: (_) async {
-            fallbackCalls++;
-            return true;
-          },
-        );
-        expect(await fallbackService.signInWithGoogle(), isTrue);
-        expect(fallbackCalls, 1);
-
-        var canceledFallbackCalls = 0;
-        final canceledService = SupabaseLoginService.test(
-          auth: client,
-          nativeGoogleIdToken: () async => throw const GoogleSignInException(
-            code: GoogleSignInExceptionCode.canceled,
-          ),
-          oauthFallback: (_) async {
-            canceledFallbackCalls++;
-            return true;
-          },
-        );
-        expect(await canceledService.signInWithGoogle(), isFalse);
-        expect(canceledFallbackCalls, 0);
-        client.dispose();
-      },
-    );
-  });
-
-  test('AuthProvider auto-completes student account when email was confirmed by link', () async {
-    server.requireOtp = true;
-    await auth.refreshStatus();
-    final immediate = await auth.registerStudent(
-      name: 'Joy',
-      email: 'joy@psy.edu',
-      password: 'study123',
-      departmentId: 1,
-    );
-    expect(immediate, isNull);
-    server.confirmEmailByLink('joy@psy.edu');
-
-    final user = await auth.signIn(email: 'joy@psy.edu', password: 'study123');
-    expect(user.role, UserRole.student);
-    expect(user.name, 'Joy');
-    expect(auth.isLoggedIn, isTrue);
-    expect(
-      server.requests.map((r) => r.url.path),
-      containsAllInOrder([
-        '/api/auth/session',
-        '/api/auth/complete-signup',
-        '/api/auth/session',
-      ]),
-    );
   });
 
   test(
-    'AuthProvider auto-completes student account when email was confirmed by link',
+    'AuthProvider registers student and first admin directly through Firebase',
     () async {
-      server.requireOtp = true;
-      await auth.refreshStatus();
-      final immediate = await auth.registerStudent(
-        name: 'Joy',
-        email: 'joy@psy.edu',
-        password: 'study123',
-        departmentId: 1,
-      );
-      expect(immediate, isNull);
-      server.confirmEmailByLink('joy@psy.edu');
-
-      final user = await auth.signIn(email: 'joy@psy.edu', password: 'study123');
-      expect(user.role, UserRole.student);
-      expect(user.name, 'Joy');
-      expect(auth.isLoggedIn, isTrue);
-      expect(
-        server.requests.map((r) => r.url.path),
-        containsAllInOrder([
-          '/api/auth/session',
-          '/api/auth/complete-signup',
-          '/api/auth/session',
-        ]),
-      );
-    },
-  );
-
-  test(
-    'AuthProvider registers with email OTP and completes backend signup',
-    () async {
-      server.requireOtp = true;
-      final immediateUser = await auth.registerStudent(
+      final student = await auth.registerStudent(
         name: 'Farhana',
         email: 'farhana@psy.edu',
         password: 'study123',
         departmentId: 1,
       );
-      expect(immediateUser, isNull);
-      expect(auth.isLoggedIn, isFalse);
-
-      final verifiedUser = await auth.verifySignupOtp(
-        request: const OtpVerificationRequest(
-          email: 'farhana@psy.edu',
-          name: 'Farhana',
-          role: UserRole.student,
-          departmentId: 1,
-        ),
-        token: '123456',
-      );
-      expect(verifiedUser.role, UserRole.student);
-      expect(verifiedUser.departmentId, 1);
+      expect(student.role, UserRole.student);
+      expect(student.departmentId, 1);
       expect(auth.isLoggedIn, isTrue);
+
+      await auth.logout();
+      server.needsSetup = true;
+      await auth.refreshStatus();
+      await auth.createFirstAdmin(
+        name: 'Main Admin 2',
+        email: 'first@psy.edu',
+        password: 'admin123',
+        departmentId: 1,
+      );
+      expect(auth.currentUser!.role, UserRole.admin);
+      expect(auth.currentUser!.isSuper, isTrue);
+      expect(auth.needsSetup, isFalse);
     },
   );
 }
 
-class _MemoryGotrueStorage extends GotrueAsyncStorage {
-  final Map<String, String> _store = {};
+class _FakeFirebaseUser extends Fake implements User {
+  @override
+  Future<String?> getIdToken([bool forceRefresh = false]) async => 'fb-token-1';
+}
+
+class _FakeFirebaseUserCredential extends Fake implements UserCredential {}
+
+class _FakeFirebaseAuth extends Fake implements FirebaseAuth {
+  User? _user;
 
   @override
-  Future<String?> getItem({required String key}) async => _store[key];
+  User? get currentUser => _user;
 
   @override
-  Future<void> setItem({required String key, required String value}) async {
-    _store[key] = value;
+  Future<UserCredential> signInWithEmailAndPassword({
+    required String email,
+    required String password,
+  }) async {
+    if (password != 'secret1') {
+      throw FirebaseAuthException(code: 'invalid-credential');
+    }
+    _user = _FakeFirebaseUser();
+    return _FakeFirebaseUserCredential();
   }
 
   @override
-  Future<void> removeItem({required String key}) async {
-    _store.remove(key);
+  Future<void> signOut() async {
+    _user = null;
   }
 }

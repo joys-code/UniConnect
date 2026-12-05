@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { openDb, seedDepartments } = require('./db');
 const { createApp } = require('./app');
-const { createSupabaseAuth, deriveSupabaseUrl } = require('./supabase_auth');
+const { createFirebase, parseServiceAccount, DEFAULT_PROJECT } = require('./firebase');
 
 /**
  * Loads backend/.env (if present) into process.env. Values already set in
@@ -16,31 +16,22 @@ function loadEnvFile() {
 }
 
 /**
- * Supabase Auth configuration. SUPABASE_URL defaults to the Supabase project
- * derived from DATABASE_URL when omitted. With SUPABASE_SERVICE_ROLE_KEY the
- * backend has full admin privileges; without it, basic mode allows token
- * verification and signups using SUPABASE_ANON_KEY.
+ * Firebase Authentication. With FIREBASE_SERVICE_ACCOUNT (the service
+ * account JSON, raw or base64) the backend can fully manage logins.
+ * Without it the server still runs in "basic" mode (see firebase.js),
+ * using FIREBASE_PROJECT_ID / FIREBASE_WEB_API_KEY or the app's defaults.
  */
-function loadSupabaseAuth(databaseUrl) {
-  const url = (process.env.SUPABASE_URL || deriveSupabaseUrl(databaseUrl)).trim();
-  const anonKey = (
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_PUBLISHABLE_KEY ||
-    process.env.SUPABASE_KEY ||
-    ''
-  ).trim();
-  const serviceRoleKey = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SECRET_KEY ||
-    ''
-  ).trim();
-  const jwtSecret = (process.env.SUPABASE_JWT_SECRET || '').trim();
-  if (!serviceRoleKey) {
-    console.warn(
-      'SUPABASE_SERVICE_ROLE_KEY is not set: running in basic Supabase Auth mode (admins cannot change other users\' passwords or delete auth.users rows).',
-    );
+function loadFirebase() {
+  const serviceAccount = parseServiceAccount(process.env.FIREBASE_SERVICE_ACCOUNT);
+  const fb = createFirebase({
+    serviceAccount,
+    projectId: process.env.FIREBASE_PROJECT_ID || DEFAULT_PROJECT.projectId,
+    apiKey: process.env.FIREBASE_WEB_API_KEY || DEFAULT_PROJECT.apiKey,
+  });
+  if (!serviceAccount) {
+    console.warn("FIREBASE_SERVICE_ACCOUNT is not set: Firebase basic mode (admins cannot change other users' passwords).");
   }
-  return createSupabaseAuth({ url, anonKey, serviceRoleKey, jwtSecret });
+  return fb;
 }
 
 /**
@@ -67,16 +58,11 @@ function databaseConfig(env) {
 function buildApp() {
   loadEnvFile();
   const { url, ca } = databaseConfig(process.env);
-  const serviceRoleKey = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SECRET_KEY ||
-    ''
-  ).trim();
   const config = {
-    auth: loadSupabaseAuth(url),
+    firebase: loadFirebase(),
     apiKey: process.env.API_KEY || null,
     storage: 'supabase',
-    authMode: serviceRoleKey ? 'full' : 'basic',
+    firebaseMode: process.env.FIREBASE_SERVICE_ACCOUNT ? 'full' : 'basic',
   };
   const db = openDb(url, { ca });
   seedDepartments(db);

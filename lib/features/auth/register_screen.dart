@@ -72,29 +72,21 @@ class _RegisterScreenState extends State<RegisterScreen> {
     });
     try {
       final user = await action();
-      if (!mounted) return;
-      if (user == null) {
-        if (!google) {
-          Navigator.of(context).pushNamed(
-            AppRoutes.verifyOtp,
-            arguments: OtpVerificationRequest(
-              email: _email.text.trim(),
-              password: _password.text,
-              name: _name.text.trim(),
-              role: UserRole.student,
-              departmentId: _department?.id,
-            ),
-          );
-        }
-        return;
-      }
+      if (user == null || !mounted) return;
       Navigator.of(context)
           .pushNamedAndRemoveUntil(AppRoutes.homeFor(user), (_) => false);
     } on LoginException catch (e) {
       if (mounted) {
         setState(() {
           _error = e.message;
-          _offerSignIn = e.code == 'user_already_exists';
+          _offerSignIn = e.code == 'email-already-in-use';
+        });
+      }
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.message;
+          _offerSignIn = e.statusCode == 409;
         });
       }
     } on AppException catch (e) {
