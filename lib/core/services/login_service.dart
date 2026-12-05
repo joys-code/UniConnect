@@ -60,21 +60,21 @@ class FirebaseConfig {
   static const _webClientId = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
 
   /// The Web OAuth Client ID registered in Firebase Authentication -> Google
-  /// & Google Cloud Console.
+  /// & Google Cloud Console for project `uniconnect-15e20`.
   static String get googleWebClientId => _or(
     _webClientId,
-    '328739659198-6abe00aesep3tbkc6r7gb0j6fcg6hovg.apps.googleusercontent.com',
+    '338345955735-remdt779obrlof12tlb68lht25gf1vf4.apps.googleusercontent.com',
   );
 
   static String _or(String value, String fallback) =>
       value.trim().isEmpty ? fallback : value.trim();
 
   static final options = FirebaseOptions(
-    apiKey: _or(_apiKey, 'AIzaSyBQxrzCKdO4nXVX-XvQ81IIpXGuZPop2Mw'),
-    appId: _or(_appId, '1:328739659198:android:1aa8dd91db65d31b686def'),
-    messagingSenderId: _or(_senderId, '328739659198'),
-    projectId: _or(_projectId, 'versity-management-ecad3'),
-    storageBucket: _or(_bucket, 'versity-management-ecad3.firebasestorage.app'),
+    apiKey: _or(_apiKey, 'AIzaSyA4DX4_hphxipMlj6B6En7BKyuUZW0dFx8'),
+    appId: _or(_appId, '1:338345955735:android:753a09ad88a264821f34d2'),
+    messagingSenderId: _or(_senderId, '338345955735'),
+    projectId: _or(_projectId, 'uniconnect-15e20'),
+    storageBucket: _or(_bucket, 'uniconnect-15e20.firebasestorage.app'),
   );
 }
 
@@ -160,7 +160,13 @@ class FirebaseLoginService implements LoginService {
       if (e.code == 'canceled' || e.code == 'web-context-canceled') {
         return false;
       }
-      throw _friendly(e);
+      throw _friendlyGoogle(e);
+    } catch (e) {
+      debugPrint('Google signInWithProvider fallback failed: $e');
+      throw LoginException(
+        'google-oauth-failed',
+        'Google login could not complete: $e',
+      );
     }
   }
 
@@ -172,8 +178,14 @@ class FirebaseLoginService implements LoginService {
       idToken = await _obtainNativeGoogleIdToken();
     } on GoogleSignInException catch (e) {
       if (e.code == GoogleSignInExceptionCode.canceled) return false;
+      debugPrint(
+        'Native Google Sign-In fell back to provider OAuth: ${e.code} (${e.description})',
+      );
       // Credential Manager can fail locally if the Android debug SHA-1 or Play
       // Services is not set up; fall back to Firebase's OAuth browser flow.
+      return _signInWithGoogleProviderFallback(auth);
+    } catch (e) {
+      debugPrint('Native Google Sign-In threw non-GoogleSignInException: $e');
       return _signInWithGoogleProviderFallback(auth);
     }
     if (idToken == null) {
@@ -184,9 +196,23 @@ class FirebaseLoginService implements LoginService {
         GoogleAuthProvider.credential(idToken: idToken),
       );
     } on FirebaseAuthException catch (e) {
-      throw _friendly(e);
+      // Stale or mismatched OAuth client ID on cached native credential -> recover via provider flow.
+      if (e.code == 'invalid-credential') {
+        return _signInWithGoogleProviderFallback(auth);
+      }
+      throw _friendlyGoogle(e);
     }
     return true;
+  }
+
+  static LoginException _friendlyGoogle(FirebaseAuthException e) {
+    if (e.code == 'invalid-credential') {
+      return LoginException(
+        e.code,
+        'Google login token was rejected by Firebase. Check GOOGLE_WEB_CLIENT_ID and Firebase Google provider settings.',
+      );
+    }
+    return _friendly(e);
   }
 
   @override

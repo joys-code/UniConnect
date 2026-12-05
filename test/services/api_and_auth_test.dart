@@ -457,10 +457,10 @@ void main() {
 
   group('FirebaseLoginService', () {
     test('fails gracefully when Firebase is not initialized', () async {
-      expect(FirebaseConfig.options.projectId, 'versity-management-ecad3');
+      expect(FirebaseConfig.options.projectId, 'uniconnect-15e20');
       expect(
         FirebaseConfig.googleWebClientId,
-        contains('.apps.googleusercontent.com'),
+        '338345955735-remdt779obrlof12tlb68lht25gf1vf4.apps.googleusercontent.com',
       );
       final service = FirebaseLoginService.test();
       expect(service.hasSession, isFalse);

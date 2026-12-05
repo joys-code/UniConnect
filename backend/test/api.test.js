@@ -935,7 +935,7 @@ test('POST /auth/google assigns studentId and firebase verifies RS256 ID tokens'
   const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
   // Note: jsonwebtoken accepts SPKI PEM public keys as well as X.509 certs; test the verifier interface cleanly.
   const spki = publicKey.export({ format: 'pem', type: 'spki' });
-  const projectId = 'versity-management-ecad3';
+  const projectId = 'uniconnect-15e20';
   const verifier = createFirebase(
     { projectId, apiKey: 'test-api-key' },
     {

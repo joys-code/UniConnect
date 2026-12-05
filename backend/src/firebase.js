@@ -1,4 +1,4 @@
-﻿const jwt = require('jsonwebtoken');
+const jwt = require('jsonwebtoken');
 const { HttpError } = require('./errors');
 
 /**
@@ -252,6 +252,6 @@ function createFirebase({ serviceAccount = null, projectId, apiKey }, { fetchImp
 }
 
 /** Public values (also inside the app); used when env doesn't set them. */
-const DEFAULT_PROJECT = { projectId: 'versity-management-ecad3', apiKey: 'AIzaSyBQxrzCKdO4nXVX-XvQ81IIpXGuZPop2Mw' };
+const DEFAULT_PROJECT = { projectId: 'uniconnect-15e20', apiKey: 'AIzaSyA4DX4_hphxipMlj6B6En7BKyuUZW0dFx8' };
 
 module.exports = { createFirebase, parseServiceAccount, DEFAULT_PROJECT };
